@@ -55,11 +55,19 @@ export function isEligibleForStarterFlow(user: AuthUser | null | undefined): boo
   return Boolean(user && user.shopkeeper_type === 'new')
 }
 
+export function isAuthoritativelyCompletedUser(
+  user: AuthUser | null | undefined
+): boolean {
+  return Boolean(
+    user &&
+      user.onboarding_completed === true &&
+      user.onboarding_status === 'completed'
+  )
+}
+
 export function shouldShowStarterResumeLink(user: AuthUser | null | undefined): boolean {
   if (!user || user.shopkeeper_type !== 'new') return false
-  const isAuthoritativelyCompleted =
-    user.onboarding_completed === true && user.onboarding_status === 'completed'
-  return !isAuthoritativelyCompleted
+  return !isAuthoritativelyCompletedUser(user)
 }
 
 export function getLocalTodayIsoDate(now: Date = new Date()): string {
@@ -761,6 +769,18 @@ export function applyBackendProfileToUser(
   return updated
 }
 
+function isNonEmptyString(val: unknown): val is string {
+  return typeof val === 'string' && val.trim().length > 0
+}
+
+function isNonNegativeInt(val: unknown): val is number {
+  return typeof val === 'number' && Number.isInteger(val) && val >= 0
+}
+
+function isNonNegativeFinite(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0
+}
+
 export function validateStarterApplyResponse(
   applyRes: StarterAssortmentApplyResponse | null | undefined
 ): { valid: boolean; error?: string } {
@@ -786,7 +806,203 @@ export function validateStarterApplyResponse(
         'Starter assortment response did not authoritatively confirm onboarding completion.',
     }
   }
+  if (
+    !isNonEmptyString(applyRes.outlet_id) ||
+    !isNonEmptyString(applyRes.user_id) ||
+    !isNonEmptyString(applyRes.snapshot_id) ||
+    !isNonEmptyString(applyRes.idempotency_key)
+  ) {
+    return {
+      valid: false,
+      error:
+        'Starter assortment response is missing required identifier fields (outlet_id, user_id, snapshot_id, idempotency_key).',
+    }
+  }
+  if (
+    typeof applyRes.idempotent_replay !== 'boolean' ||
+    typeof applyRes.confirm_stock_received !== 'boolean'
+  ) {
+    return {
+      valid: false,
+      error: 'Starter assortment response has invalid boolean flags.',
+    }
+  }
+  if (
+    typeof applyRes.confirmed_initial_budget_bdt !== 'number' ||
+    !Number.isFinite(applyRes.confirmed_initial_budget_bdt) ||
+    applyRes.confirmed_initial_budget_bdt <= 0 ||
+    typeof applyRes.confirmed_initial_budget_poisha !== 'number' ||
+    !Number.isInteger(applyRes.confirmed_initial_budget_poisha) ||
+    applyRes.confirmed_initial_budget_poisha <= 0 ||
+    !isNonNegativeFinite(applyRes.total_allocated_cost_bdt) ||
+    !isNonNegativeInt(applyRes.total_allocated_cost_poisha)
+  ) {
+    return {
+      valid: false,
+      error: 'Starter assortment response has invalid budget or allocation monetary fields.',
+    }
+  }
+  if (
+    !isNonNegativeInt(applyRes.created_products_count) ||
+    !isNonNegativeInt(applyRes.existing_products_skipped_count) ||
+    !isNonNegativeInt(applyRes.created_batches_count)
+  ) {
+    return {
+      valid: false,
+      error: 'Starter assortment response has invalid product or batch counts.',
+    }
+  }
+  if (
+    !Array.isArray(applyRes.warnings) ||
+    !applyRes.warnings.every((w) => typeof w === 'string')
+  ) {
+    return {
+      valid: false,
+      error: 'Starter assortment response warnings field must be an array of strings.',
+    }
+  }
+  if (!Array.isArray(applyRes.items)) {
+    return {
+      valid: false,
+      error: 'Starter assortment response items field must be an array.',
+    }
+  }
+  for (const row of applyRes.items) {
+    if (!row || typeof row !== 'object') {
+      return {
+        valid: false,
+        error: 'Starter assortment response contains a malformed product entry.',
+      }
+    }
+    if (!isNonEmptyString(row.product_id) || !isNonEmptyString(row.product_name)) {
+      return {
+        valid: false,
+        error: 'Starter assortment item is missing required product_id or product_name.',
+      }
+    }
+    if (
+      !isNonNegativeInt(row.recommended_qty) ||
+      !isNonNegativeFinite(row.unit_cost_bdt) ||
+      typeof row.selling_price_bdt !== 'number' ||
+      !Number.isFinite(row.selling_price_bdt) ||
+      row.selling_price_bdt <= 0 ||
+      !isNonNegativeInt(row.available_stock)
+    ) {
+      return {
+        valid: false,
+        error: `Starter assortment item '${row.product_id}' has invalid quantity, price, or stock fields.`,
+      }
+    }
+    if (
+      row.batch_id !== undefined &&
+      row.batch_id !== null &&
+      typeof row.batch_id !== 'string'
+    ) {
+      return {
+        valid: false,
+        error: `Starter assortment item '${row.product_id}' has invalid batch_id type.`,
+      }
+    }
+  }
   return { valid: true }
+}
+
+export interface ApplySyncResult {
+  synchronized: boolean
+  source: 'refreshed_profile' | 'apply_fallback' | 'none'
+  user: AuthUser | null
+  warning: string | null
+}
+
+/**
+ * Synchronizes onboarding completion after a validated starter apply response.
+ * Requires refreshed backend profile to confirm BOTH onboarding_completed===true and
+ * onboarding_status==='completed'; otherwise falls back to the validated apply response
+ * cleanly, or exposes a non-blocking warning if synchronization still cannot complete.
+ */
+export async function performApplyOnboardingSync(params: {
+  applyRes: StarterAssortmentApplyResponse
+  currentUser: AuthUser | null
+  hasAuthToken: boolean
+  refreshProfileFn: () => Promise<AuthUser | null>
+  storage?: StorageLike
+  authStorageKey?: string
+}): Promise<ApplySyncResult> {
+  const {
+    applyRes,
+    currentUser,
+    hasAuthToken,
+    refreshProfileFn,
+    storage,
+    authStorageKey = 'hb_current_user',
+  } = params
+
+  const applyCheck = validateStarterApplyResponse(applyRes)
+  if (!applyCheck.valid) {
+    return {
+      synchronized: false,
+      source: 'none',
+      user: currentUser,
+      warning: applyCheck.error || 'Cannot synchronize onboarding state from an invalid apply response.',
+    }
+  }
+
+  let candidateUser = currentUser
+  let refreshIssue: string | null = null
+
+  if (hasAuthToken) {
+    try {
+      const refreshed = await refreshProfileFn()
+      if (
+        isAuthoritativelyCompletedUser(refreshed) &&
+        (!currentUser || refreshed?.id === currentUser.id)
+      ) {
+        return {
+          synchronized: true,
+          source: 'refreshed_profile',
+          user: refreshed,
+          warning: null,
+        }
+      }
+      if (refreshed) {
+        if (!currentUser || refreshed.id === currentUser.id) {
+          candidateUser = refreshed
+        }
+        refreshIssue =
+          'Refreshed user profile is stale or missing authoritative completion flags.'
+      } else {
+        refreshIssue = 'Server profile refresh returned unavailable/empty profile.'
+      }
+    } catch (err: any) {
+      refreshIssue = err?.detail || err?.message || 'Server profile refresh failed.'
+    }
+  } else {
+    refreshIssue = 'Authentication token is missing during profile refresh.'
+  }
+
+  const fallbackUser = applyCompletionFromStarterApplyResponse(
+    candidateUser,
+    applyRes,
+    storage,
+    authStorageKey
+  )
+  if (isAuthoritativelyCompletedUser(fallbackUser)) {
+    return {
+      synchronized: true,
+      source: 'apply_fallback',
+      user: fallbackUser,
+      warning: null,
+    }
+  }
+
+  return {
+    synchronized: false,
+    source: 'none',
+    user: fallbackUser,
+    warning: refreshIssue
+      ? `Starter assortment was saved on the server, but session profile synchronization could not complete (${refreshIssue}).`
+      : 'Starter assortment was saved on the server, but session profile synchronization could not complete.',
+  }
 }
 
 export interface StarterApplyExecutionResult {
@@ -797,12 +1013,14 @@ export interface StarterApplyExecutionResult {
 }
 
 /**
- * Executes starter assortment apply, validates authoritative completion flags before
+ * Executes starter assortment apply, validates authoritative completion flags and structure before
  * surfacing success UI, and isolates post-apply profile-refresh errors from apply success.
  */
 export async function executeStarterApplySubmission(params: {
   applyApiFn: () => Promise<StarterAssortmentApplyResponse>
-  syncOnboardingFn: (applyRes: StarterAssortmentApplyResponse) => Promise<void>
+  syncOnboardingFn: (
+    applyRes: StarterAssortmentApplyResponse
+  ) => Promise<ApplySyncResult | void>
 }): Promise<StarterApplyExecutionResult> {
   let applyRes: StarterAssortmentApplyResponse
   try {
@@ -829,7 +1047,12 @@ export async function executeStarterApplySubmission(params: {
 
   let profileSyncWarning: string | null = null
   try {
-    await params.syncOnboardingFn(applyRes)
+    const syncOutcome = await params.syncOnboardingFn(applyRes)
+    if (syncOutcome && typeof syncOutcome === 'object' && !syncOutcome.synchronized) {
+      profileSyncWarning =
+        syncOutcome.warning ||
+        'Starter assortment was saved on the server, but syncing your session profile failed.'
+    }
   } catch (syncErr: any) {
     profileSyncWarning =
       syncErr?.detail ||

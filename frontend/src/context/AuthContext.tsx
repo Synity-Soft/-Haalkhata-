@@ -6,7 +6,9 @@ import { api, type StarterAssortmentApplyResponse } from '@/lib/api'
 import {
   applyBackendProfileToUser,
   applyCompletionFromStarterApplyResponse,
+  performApplyOnboardingSync,
   performManualOnboardingComplete,
+  validateStarterApplyResponse,
 } from '@/lib/starterUi'
 
 export interface StoredUser extends AuthUser {
@@ -566,7 +568,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const refreshProfile = async (): Promise<AuthUser | null> => {
-    if (!api.getAuthToken()) return user
+    if (!api.getAuthToken()) return null
     try {
       const profile = await api.authProfile()
       if (!profile || !profile.id) return null
@@ -586,17 +588,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const syncOnboardingFromApply = async (applyRes: StarterAssortmentApplyResponse) => {
-    if (
-      applyRes.success !== true ||
-      applyRes.onboarding_completed !== true ||
-      applyRes.onboarding_status !== 'completed'
-    ) {
-      return
+    const applyCheck = validateStarterApplyResponse(applyRes)
+    if (!applyCheck.valid) {
+      throw new Error(applyCheck.error || 'Invalid starter assortment response.')
     }
-    const refreshed = await refreshProfile()
-    if (!refreshed) {
+    const syncOutcome = await performApplyOnboardingSync({
+      applyRes,
+      currentUser: user,
+      hasAuthToken: Boolean(api.getAuthToken()),
+      refreshProfileFn: refreshProfile,
+      storage: localStorage,
+      authStorageKey: AUTH_STORAGE_KEY,
+    })
+    if (syncOutcome.user) {
+      setUser(syncOutcome.user)
+    } else if (!syncOutcome.synchronized) {
       setUser((prev) =>
         applyCompletionFromStarterApplyResponse(prev, applyRes, localStorage, AUTH_STORAGE_KEY)
+      )
+    }
+    if (!syncOutcome.synchronized) {
+      throw new Error(
+        syncOutcome.warning ||
+          'Starter assortment was saved on the server, but session profile synchronization could not complete.'
       )
     }
   }

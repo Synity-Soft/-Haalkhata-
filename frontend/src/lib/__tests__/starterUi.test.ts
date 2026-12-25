@@ -17,6 +17,7 @@ import {
   isRecommendationStaleForInputs,
   normalizeStarterSubcategory,
   partitionStarterItemsBySubcategory,
+  performApplyOnboardingSync,
   performManualOnboardingComplete,
   resolveBranchSwitchState,
   selectInitialStarterProductIds,
@@ -1128,6 +1129,267 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
       expect(validWithSyncFailure.applyResponse).toEqual(baseValidApply)
       expect(validWithSyncFailure.applyError).toBeNull()
       expect(validWithSyncFailure.profileSyncWarning).toMatch(/timed out/i)
+    })
+
+    it('rejects malformed or missing required apply-response fields before success UI or sync', async () => {
+      const validWithItem: StarterAssortmentApplyResponse = {
+        success: true,
+        idempotent_replay: false,
+        outlet_id: 'OUT-NEW001',
+        user_id: 'u-new',
+        snapshot_id: 'SNAP-1',
+        idempotency_key: 'k-1',
+        confirmed_initial_budget_bdt: 30000,
+        confirmed_initial_budget_poisha: 3000000,
+        total_allocated_cost_bdt: 680,
+        total_allocated_cost_poisha: 68000,
+        confirm_stock_received: false,
+        created_products_count: 1,
+        existing_products_skipped_count: 0,
+        created_batches_count: 0,
+        onboarding_completed: true,
+        onboarding_status: 'completed',
+        warnings: ['Margin notice'],
+        items: [
+          {
+            product_id: 'PRD001',
+            outlet_product_id: 'OP001',
+            product_name: 'Miniket Rice',
+            recommended_qty: 10,
+            unit_cost_bdt: 68,
+            selling_price_bdt: 75,
+            purchase_cost_poisha: 6800,
+            selling_price_poisha: 7500,
+            average_daily_demand: 0,
+            available_stock: 0,
+            batch_id: null,
+            created_catalog_entry: true,
+          },
+        ],
+      }
+
+      // Valid response with items succeeds
+      const validRes = await executeStarterApplySubmission({
+        applyApiFn: async () => validWithItem,
+        syncOnboardingFn: async () => {},
+      })
+      expect(validRes.applySucceeded).toBe(true)
+      expect(validRes.applyResponse).toEqual(validWithItem)
+      expect(validRes.applyError).toBeNull()
+
+      const malformedPayloads: Array<{ label: string; payload: any }> = [
+        { label: 'missing outlet_id', payload: { ...validWithItem, outlet_id: '' } },
+        {
+          label: 'bad confirmed_initial_budget_bdt',
+          payload: { ...validWithItem, confirmed_initial_budget_bdt: '30000' },
+        },
+        {
+          label: 'non-positive confirmed_initial_budget_bdt',
+          payload: { ...validWithItem, confirmed_initial_budget_bdt: 0 },
+        },
+        { label: 'warnings not an array', payload: { ...validWithItem, warnings: 'bad' } },
+        { label: 'items not an array', payload: { ...validWithItem, items: null } },
+        {
+          label: 'missing product_name in item',
+          payload: {
+            ...validWithItem,
+            items: [{ ...validWithItem.items[0], product_name: '' }],
+          },
+        },
+        {
+          label: 'non-numeric unit_cost_bdt in item',
+          payload: {
+            ...validWithItem,
+            items: [{ ...validWithItem.items[0], unit_cost_bdt: '68.00' }],
+          },
+        },
+        {
+          label: 'negative created_products_count',
+          payload: { ...validWithItem, created_products_count: -1 },
+        },
+      ]
+
+      for (const { payload } of malformedPayloads) {
+        const syncSpy = vi.fn()
+        const outcome = await executeStarterApplySubmission({
+          applyApiFn: async () => payload,
+          syncOnboardingFn: syncSpy,
+        })
+        expect(outcome.applySucceeded).toBe(false)
+        expect(outcome.applyResponse).toBeNull()
+        expect(outcome.applyError).toBeTruthy()
+        expect(syncSpy).not.toHaveBeenCalled()
+      }
+    })
+
+    it('verifies refreshed profile completion authoritatively and handles missing token, stale profile, and sync failure', async () => {
+      const validApply: StarterAssortmentApplyResponse = {
+        success: true,
+        idempotent_replay: false,
+        outlet_id: 'OUT-NEW001',
+        user_id: 'u-new',
+        snapshot_id: 'SNAP-1',
+        idempotency_key: 'k-1',
+        confirmed_initial_budget_bdt: 30000,
+        confirmed_initial_budget_poisha: 3000000,
+        total_allocated_cost_bdt: 680,
+        total_allocated_cost_poisha: 68000,
+        confirm_stock_received: false,
+        created_products_count: 1,
+        existing_products_skipped_count: 0,
+        created_batches_count: 0,
+        onboarding_completed: true,
+        onboarding_status: 'completed',
+        warnings: [],
+        items: [],
+      }
+
+      const incompleteUser: AuthUser = {
+        id: 'u-new',
+        username: 'new_shop',
+        shopkeeper_type: 'new',
+        onboarding_status: 'pending_starter_kit',
+        onboarding_completed: false,
+        branches: [
+          {
+            id: 'OUT-NEW001',
+            outlet_id: 'OUT-NEW001',
+            name: 'Dhaka Shop',
+            initial_budget_bdt: 25000,
+          },
+        ],
+      }
+
+      const makeStorage = () => {
+        const map: Record<string, string> = {}
+        return {
+          map,
+          storage: {
+            getItem: (k: string) => (k in map ? map[k] : null),
+            setItem: (k: string, v: string) => {
+              map[k] = v
+            },
+          },
+        }
+      }
+
+      // 1. Missing auth token after successful apply -> skips refresh, uses validated apply fallback cleanly
+      const s1 = makeStorage()
+      const refreshSpyMissingToken = vi.fn()
+      const noTokenSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser: incompleteUser,
+        hasAuthToken: false,
+        refreshProfileFn: refreshSpyMissingToken,
+        storage: s1.storage,
+      })
+      expect(refreshSpyMissingToken).not.toHaveBeenCalled()
+      expect(noTokenSync.synchronized).toBe(true)
+      expect(noTokenSync.source).toBe('apply_fallback')
+      expect(noTokenSync.warning).toBeNull()
+      expect(noTokenSync.user?.onboarding_completed).toBe(true)
+      expect(noTokenSync.user?.onboarding_status).toBe('completed')
+      expect(noTokenSync.user?.branches?.[0].initial_budget_bdt).toBe(30000)
+      expect(JSON.parse(s1.map.hb_current_user).onboarding_completed).toBe(true)
+
+      // 1b. Missing auth token AND no currentUser -> cannot sync -> non-blocking warning in apply execution
+      const s1b = makeStorage()
+      const noTokenNoUser = await executeStarterApplySubmission({
+        applyApiFn: async () => validApply,
+        syncOnboardingFn: (res) =>
+          performApplyOnboardingSync({
+            applyRes: res,
+            currentUser: null,
+            hasAuthToken: false,
+            refreshProfileFn: refreshSpyMissingToken,
+            storage: s1b.storage,
+          }),
+      })
+      expect(noTokenNoUser.applySucceeded).toBe(true)
+      expect(noTokenNoUser.applyResponse).toEqual(validApply)
+      expect(noTokenNoUser.profileSyncWarning).toMatch(/Authentication token is missing/i)
+
+      // 2. Refresh returns non-null but stale/incomplete profile -> MUST NOT accept stale profile; synchronizes via apply_fallback
+      const s2 = makeStorage()
+      const staleProfile: AuthUser = {
+        ...incompleteUser,
+        onboarding_completed: false,
+        onboarding_status: 'pending_starter_kit',
+      }
+      const staleRefreshSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser: incompleteUser,
+        hasAuthToken: true,
+        refreshProfileFn: async () => staleProfile,
+        storage: s2.storage,
+      })
+      expect(staleRefreshSync.synchronized).toBe(true)
+      expect(staleRefreshSync.source).toBe('apply_fallback')
+      expect(staleRefreshSync.user?.onboarding_completed).toBe(true)
+      expect(staleRefreshSync.user?.onboarding_status).toBe('completed')
+      expect(shouldShowStarterResumeLink(staleRefreshSync.user)).toBe(false)
+      expect(JSON.parse(s2.map.hb_current_user).onboarding_completed).toBe(true)
+
+      // Contradictory refreshed profile (completed: true, status: pending_starter_kit) is also rejected as stale
+      const s2b = makeStorage()
+      const contraRefreshSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser: incompleteUser,
+        hasAuthToken: true,
+        refreshProfileFn: async () => ({
+          ...incompleteUser,
+          onboarding_completed: true,
+          onboarding_status: 'pending_starter_kit',
+        }),
+        storage: s2b.storage,
+      })
+      expect(contraRefreshSync.source).toBe('apply_fallback')
+      expect(contraRefreshSync.user?.onboarding_status).toBe('completed')
+
+      // 3. Refresh returns authoritative completed profile -> accepted directly as refreshed_profile
+      const s3 = makeStorage()
+      const authoritativeProfile: AuthUser = {
+        ...incompleteUser,
+        onboarding_completed: true,
+        onboarding_status: 'completed',
+        branches: [
+          {
+            id: 'OUT-NEW001',
+            outlet_id: 'OUT-NEW001',
+            name: 'Dhaka Shop',
+            initial_budget_bdt: 30000,
+          },
+        ],
+      }
+      const freshSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser: incompleteUser,
+        hasAuthToken: true,
+        refreshProfileFn: async () => authoritativeProfile,
+        storage: s3.storage,
+      })
+      expect(freshSync.synchronized).toBe(true)
+      expect(freshSync.source).toBe('refreshed_profile')
+      expect(freshSync.warning).toBeNull()
+      expect(freshSync.user).toEqual(authoritativeProfile)
+
+      // 4. Refresh unavailable AND no local user -> non-blocking profileSyncWarning while apply remains successful
+      const s4 = makeStorage()
+      const nonBlockingSyncFail = await executeStarterApplySubmission({
+        applyApiFn: async () => validApply,
+        syncOnboardingFn: (res) =>
+          performApplyOnboardingSync({
+            applyRes: res,
+            currentUser: null,
+            hasAuthToken: true,
+            refreshProfileFn: async () => null,
+            storage: s4.storage,
+          }),
+      })
+      expect(nonBlockingSyncFail.applySucceeded).toBe(true)
+      expect(nonBlockingSyncFail.applyResponse).toEqual(validApply)
+      expect(nonBlockingSyncFail.applyError).toBeNull()
+      expect(nonBlockingSyncFail.profileSyncWarning).toMatch(/synchronization could not complete/i)
     })
   })
 })

@@ -947,27 +947,43 @@ export async function performApplyOnboardingSync(params: {
     }
   }
 
+  if (currentUser && applyRes.user_id !== currentUser.id) {
+    return {
+      synchronized: false,
+      source: 'none',
+      user: currentUser,
+      warning: `Starter assortment was saved on the server, but session synchronization failed because apply response user '${applyRes.user_id}' does not match current session user '${currentUser.id}'.`,
+    }
+  }
+
   let candidateUser = currentUser
   let refreshIssue: string | null = null
 
   if (hasAuthToken) {
     try {
       const refreshed = await refreshProfileFn()
-      if (
-        isAuthoritativelyCompletedUser(refreshed) &&
-        (!currentUser || refreshed?.id === currentUser.id)
-      ) {
-        return {
-          synchronized: true,
-          source: 'refreshed_profile',
-          user: refreshed,
-          warning: null,
-        }
-      }
       if (refreshed) {
-        if (!currentUser || refreshed.id === currentUser.id) {
-          candidateUser = refreshed
+        const matchesApplyUser = refreshed.id === applyRes.user_id
+        const matchesCurrentUser = !currentUser || refreshed.id === currentUser.id
+        if (!matchesApplyUser || !matchesCurrentUser) {
+          return {
+            synchronized: false,
+            source: 'none',
+            user: currentUser,
+            warning: `Starter assortment was saved on the server, but refreshed profile user '${refreshed.id}' does not match expected user '${applyRes.user_id}'.`,
+          }
         }
+
+        if (isAuthoritativelyCompletedUser(refreshed)) {
+          return {
+            synchronized: true,
+            source: 'refreshed_profile',
+            user: refreshed,
+            warning: null,
+          }
+        }
+
+        candidateUser = refreshed
         refreshIssue =
           'Refreshed user profile is stale or missing authoritative completion flags.'
       } else {
@@ -986,7 +1002,11 @@ export async function performApplyOnboardingSync(params: {
     storage,
     authStorageKey
   )
-  if (isAuthoritativelyCompletedUser(fallbackUser)) {
+  if (
+    isAuthoritativelyCompletedUser(fallbackUser) &&
+    fallbackUser?.id === applyRes.user_id &&
+    (!currentUser || fallbackUser?.id === currentUser.id)
+  ) {
     return {
       synchronized: true,
       source: 'apply_fallback',
@@ -998,7 +1018,7 @@ export async function performApplyOnboardingSync(params: {
   return {
     synchronized: false,
     source: 'none',
-    user: fallbackUser,
+    user: currentUser,
     warning: refreshIssue
       ? `Starter assortment was saved on the server, but session profile synchronization could not complete (${refreshIssue}).`
       : 'Starter assortment was saved on the server, but session profile synchronization could not complete.',
@@ -1074,7 +1094,11 @@ export function applyCompletionFromStarterApplyResponse(
   storage?: StorageLike,
   authStorageKey: string = 'hb_current_user'
 ): AuthUser | null {
-  if (!prevUser || !validateStarterApplyResponse(applyRes).valid) {
+  if (
+    !prevUser ||
+    !validateStarterApplyResponse(applyRes).valid ||
+    applyRes.user_id !== prevUser.id
+  ) {
     return prevUser
   }
 

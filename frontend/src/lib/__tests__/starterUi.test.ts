@@ -1391,5 +1391,151 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
       expect(nonBlockingSyncFail.applyError).toBeNull()
       expect(nonBlockingSyncFail.profileSyncWarning).toMatch(/synchronization could not complete/i)
     })
+
+    it('enforces user identity binding across currentUser, applyRes.user_id, and refreshed.id', async () => {
+      const validApply: StarterAssortmentApplyResponse = {
+        success: true,
+        idempotent_replay: false,
+        outlet_id: 'OUT-NEW001',
+        user_id: 'u-new',
+        snapshot_id: 'SNAP-1',
+        idempotency_key: 'k-1',
+        confirmed_initial_budget_bdt: 30000,
+        confirmed_initial_budget_poisha: 3000000,
+        total_allocated_cost_bdt: 680,
+        total_allocated_cost_poisha: 68000,
+        confirm_stock_received: false,
+        created_products_count: 1,
+        existing_products_skipped_count: 0,
+        created_batches_count: 0,
+        onboarding_completed: true,
+        onboarding_status: 'completed',
+        warnings: [],
+        items: [],
+      }
+
+      const currentUser: AuthUser = {
+        id: 'u-new',
+        username: 'new_shop',
+        shopkeeper_type: 'new',
+        onboarding_status: 'pending_starter_kit',
+        onboarding_completed: false,
+        branches: [
+          {
+            id: 'OUT-NEW001',
+            outlet_id: 'OUT-NEW001',
+            name: 'Dhaka Shop',
+            initial_budget_bdt: 25000,
+          },
+        ],
+      }
+
+      const makeStorage = () => {
+        const map: Record<string, string> = {}
+        return {
+          map,
+          storage: {
+            getItem: (k: string) => (k in map ? map[k] : null),
+            setItem: (k: string, v: string) => {
+              map[k] = v
+            },
+          },
+        }
+      }
+
+      // 1. Apply response user_id differs from currentUser.id -> rejects sync, no storage mutation, preserves apply success
+      const sMismatchApply = makeStorage()
+      const refreshSpyMismatch = vi.fn()
+      const mismatchedApplyPayload = { ...validApply, user_id: 'u-other' }
+      const mismatchedApplyOutcome = await executeStarterApplySubmission({
+        applyApiFn: async () => mismatchedApplyPayload,
+        syncOnboardingFn: (res) =>
+          performApplyOnboardingSync({
+            applyRes: res,
+            currentUser,
+            hasAuthToken: true,
+            refreshProfileFn: refreshSpyMismatch,
+            storage: sMismatchApply.storage,
+          }),
+      })
+      expect(mismatchedApplyOutcome.applySucceeded).toBe(true)
+      expect(mismatchedApplyOutcome.applyResponse).toEqual(mismatchedApplyPayload)
+      expect(mismatchedApplyOutcome.profileSyncWarning).toMatch(/does not match current session user/i)
+      expect(refreshSpyMismatch).not.toHaveBeenCalled()
+      expect(sMismatchApply.map.hb_current_user).toBeUndefined()
+
+      // Direct fallback call also refuses to mutate a different currentUser
+      const untouched = applyCompletionFromStarterApplyResponse(
+        currentUser,
+        mismatchedApplyPayload,
+        sMismatchApply.storage
+      )
+      expect(untouched?.onboarding_completed).toBe(false)
+      expect(sMismatchApply.map.hb_current_user).toBeUndefined()
+
+      // 2. Refreshed profile ID differs from applyRes.user_id while currentUser matches -> reject refreshed profile and warn
+      const sMismatchRefresh = makeStorage()
+      const mismatchedRefreshSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser,
+        hasAuthToken: true,
+        refreshProfileFn: async () => ({
+          id: 'u-other',
+          username: 'other_user',
+          shopkeeper_type: 'new',
+          onboarding_completed: true,
+          onboarding_status: 'completed',
+        }),
+        storage: sMismatchRefresh.storage,
+      })
+      expect(mismatchedRefreshSync.synchronized).toBe(false)
+      expect(mismatchedRefreshSync.source).toBe('none')
+      expect(mismatchedRefreshSync.user).toEqual(currentUser)
+      expect(mismatchedRefreshSync.user?.onboarding_completed).toBe(false)
+      expect(mismatchedRefreshSync.warning).toMatch(/does not match expected user/i)
+      expect(sMismatchRefresh.map.hb_current_user).toBeUndefined()
+
+      // 3. currentUser is null and refreshed profile ID differs from applyRes.user_id -> reject cleanly
+      const sNullCurrentMismatch = makeStorage()
+      const nullCurrentMismatchSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser: null,
+        hasAuthToken: true,
+        refreshProfileFn: async () => ({
+          id: 'u-other',
+          username: 'other_user',
+          shopkeeper_type: 'new',
+          onboarding_completed: true,
+          onboarding_status: 'completed',
+        }),
+        storage: sNullCurrentMismatch.storage,
+      })
+      expect(nullCurrentMismatchSync.synchronized).toBe(false)
+      expect(nullCurrentMismatchSync.source).toBe('none')
+      expect(nullCurrentMismatchSync.user).toBeNull()
+      expect(nullCurrentMismatchSync.warning).toMatch(/does not match expected user/i)
+      expect(sNullCurrentMismatch.map.hb_current_user).toBeUndefined()
+
+      // 4. Matching IDs (even when currentUser is null) with authoritative flags -> accept
+      const sNullCurrentMatch = makeStorage()
+      const matchingAuthoritative: AuthUser = {
+        id: 'u-new',
+        username: 'new_shop',
+        shopkeeper_type: 'new',
+        onboarding_completed: true,
+        onboarding_status: 'completed',
+      }
+      const nullCurrentMatchSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser: null,
+        hasAuthToken: true,
+        refreshProfileFn: async () => matchingAuthoritative,
+        storage: sNullCurrentMatch.storage,
+      })
+      expect(nullCurrentMatchSync.synchronized).toBe(true)
+      expect(nullCurrentMatchSync.source).toBe('refreshed_profile')
+      expect(nullCurrentMatchSync.user).toEqual(matchingAuthoritative)
+      expect(nullCurrentMatchSync.warning).toBeNull()
+    })
   })
 })

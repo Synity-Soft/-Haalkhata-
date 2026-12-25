@@ -88,6 +88,16 @@ export default function AuthPage() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
+  const selectedZone = DHAKA_PILOT_ZONES.find((z) => z.zone_id === selectedZoneId) || DHAKA_PILOT_ZONES[0]
+
+  const handleZoneChange = (newZoneId: string) => {
+    setSelectedZoneId(newZoneId)
+    const z = DHAKA_PILOT_ZONES.find((item) => item.zone_id === newZoneId)
+    if (z && z.included_areas.length > 0) {
+      setPrimaryArea(z.included_areas[0])
+    }
+  }
+
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault()
     setErrorMessage(null)
@@ -594,7 +604,7 @@ export default function AuthPage() {
                       </label>
                       <select
                         value={selectedZoneId}
-                        onChange={(e) => setSelectedZoneId(e.target.value)}
+                        onChange={(e) => handleZoneChange(e.target.value)}
                         className="w-full px-3 py-2 rounded-xl border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent focus:outline-none"
                       >
                         {DHAKA_PILOT_ZONES.map((z) => (
@@ -608,16 +618,20 @@ export default function AuthPage() {
 
                   <div>
                     <label className="block text-[11px] font-semibold text-text-secondary mb-1">
-                      {lang === 'bn' ? 'নির্দিষ্ট এলাকা / মহল্লা' : 'Specific Area / Neighbourhood'} <span className="text-red-500">*</span>
+                      {lang === 'bn' ? 'নির্দিষ্ট এলাকা / মহল্লা (জোন অনুযায়ী)' : 'Specific Area / Neighbourhood (Zone-Matched)'} <span className="text-red-500">*</span>
                     </label>
-                    <input
-                      type="text"
+                    <select
                       value={primaryArea}
                       onChange={(e) => setPrimaryArea(e.target.value)}
-                      placeholder={lang === 'bn' ? 'উদাঃ ধানমন্ডি ৯/এ বা মিরপুর ১০' : 'e.g. Dhanmondi 9/A or Mirpur 10'}
                       required
                       className="w-full px-3 py-2 rounded-xl border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent focus:outline-none"
-                    />
+                    >
+                      {selectedZone.included_areas.map((areaName) => (
+                        <option key={areaName} value={areaName}>
+                          {areaName}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   {/* Orthogonal Market Profile: Area Type & Business Size */}
@@ -730,7 +744,11 @@ export default function AuthPage() {
                           value={b.zone_id}
                           onChange={(e) => {
                             const updated = [...extraBranches]
-                            updated[idx].zone_id = e.target.value
+                            const nextZoneId = e.target.value
+                            const nextZone = DHAKA_PILOT_ZONES.find((z) => z.zone_id === nextZoneId) || DHAKA_PILOT_ZONES[0]
+                            updated[idx].zone_id = nextZoneId
+                            updated[idx].area = nextZone.included_areas[0]
+                            updated[idx].name = `${nextZone.included_areas[0]}, ${updated[idx].district}`
                             setExtraBranches(updated)
                           }}
                           className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent"
@@ -741,8 +759,7 @@ export default function AuthPage() {
                             </option>
                           ))}
                         </select>
-                        <input
-                          type="text"
+                        <select
                           value={b.area}
                           onChange={(e) => {
                             const updated = [...extraBranches]
@@ -750,9 +767,14 @@ export default function AuthPage() {
                             updated[idx].name = `${e.target.value}, ${updated[idx].district}`
                             setExtraBranches(updated)
                           }}
-                          placeholder={lang === 'bn' ? 'উদাঃ মিরপুর-১০' : 'e.g. Mirpur 10'}
                           className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent"
-                        />
+                        >
+                          {(DHAKA_PILOT_ZONES.find((z) => z.zone_id === b.zone_id)?.included_areas || []).map((areaName) => (
+                            <option key={areaName} value={areaName}>
+                              {areaName}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
                   ))}
@@ -762,7 +784,7 @@ export default function AuthPage() {
                     onClick={() =>
                       setExtraBranches([
                         ...extraBranches,
-                        { name: '', district: primaryDistrict, area: '', zone_id: selectedZoneId },
+                        { name: '', district: primaryDistrict, area: selectedZone.included_areas[0], zone_id: selectedZoneId },
                       ])
                     }
                     className="w-full py-1.5 px-3 rounded-xl border border-dashed border-amber-400 dark:border-amber-700 text-brand-orange hover:bg-amber-100/60 dark:hover:bg-white/5 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"

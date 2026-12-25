@@ -1,4 +1,5 @@
 // Haalkhata (হালখাতা) Advanced Retail Features Engine & Mock Data
+import { differenceInDays, parseISO, startOfDay } from 'date-fns'
 import type {
   Distributor,
   DistributorPriceComparison,
@@ -330,9 +331,7 @@ export function calculateBatchClearingStrategy(
     fifoOrder?: number
   }
 ): BatchStrategySuggestion {
-  const now = Date.now()
-  const expTime = new Date(batch.expiryDate).getTime()
-  const daysUntil = Math.ceil((expTime - now) / (1000 * 60 * 60 * 24))
+  const daysUntil = differenceInDays(parseISO(batch.expiryDate), startOfDay(new Date()))
 
   const cost = batch.purchasePrice || 20
   const retail = batch.sellingPrice || Math.round(cost * 1.5)

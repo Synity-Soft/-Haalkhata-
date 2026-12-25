@@ -106,6 +106,74 @@ def resolve_dhaka_zone(zone_id: Optional[str]) -> Tuple[Optional[str], Optional[
     return clean_id, str(zone["zone_name"])
 
 
+def _neighbourhood_matches_area(candidate: str, included_area: str) -> bool:
+    """
+    Check if a user-supplied neighbourhood matches an included pilot area
+    (exact match, sub-area prefix such as 'Dhanmondi 9/A', or 'Mirpur 10' for 'Mirpur 1–14').
+    """
+    c = candidate.strip().lower()
+    inc = included_area.strip().lower()
+    if c == inc:
+        return True
+    # Match sub-area qualifiers like 'Dhanmondi 9/A', 'Banani Road 11', 'Uttara Sector 4'
+    if c.startswith(f"{inc} ") or c.startswith(f"{inc},") or c.startswith(f"{inc}-"):
+        return True
+    # Special pilot range label 'Mirpur 1–14' -> accept 'Mirpur', 'Mirpur 1'..'Mirpur 14'
+    if inc.startswith("mirpur"):
+        if c == "mirpur" or c.startswith("mirpur-") or c.startswith("mirpur "):
+            parts = c.replace("-", " ").split()
+            if len(parts) == 1:
+                return True
+            if parts[1].isdigit() and 1 <= int(parts[1]) <= 14:
+                return True
+    return False
+
+
+def validate_zone_neighbourhood(
+    zone_id: Optional[str], neighbourhood: Optional[str]
+) -> Optional[str]:
+    """
+    Ensure neighbourhood selection cannot silently produce an inconsistent
+    Dhaka pilot zone-area combination, and reject unsupported neighbourhoods explicitly
+    whenever a Dhaka pilot zone_id is specified.
+    """
+    if zone_id is None:
+        return neighbourhood.strip() if neighbourhood and neighbourhood.strip() else None
+
+    clean_zone_id, clean_zone_name = resolve_dhaka_zone(zone_id)
+    assert clean_zone_id is not None
+    zone = DHAKA_ZONE_BY_ID[clean_zone_id]
+    included = [str(a) for a in zone["included_areas"]]  # type: ignore[index]
+
+    if neighbourhood is None or not str(neighbourhood).strip():
+        raise ValueError(
+            f"Neighbourhood is required for Dhaka pilot zone {clean_zone_id} ({clean_zone_name}). "
+            f"Supported areas: {', '.join(included)}."
+        )
+
+    clean_nb = str(neighbourhood).strip()
+    for inc in included:
+        if _neighbourhood_matches_area(clean_nb, inc):
+            return clean_nb
+
+    # Check if the neighbourhood explicitly belongs to a DIFFERENT Dhaka zone
+    for other_id, other_zone in DHAKA_ZONE_BY_ID.items():
+        if other_id == clean_zone_id:
+            continue
+        other_included = [str(a) for a in other_zone["included_areas"]]  # type: ignore[index]
+        for inc in other_included:
+            if _neighbourhood_matches_area(clean_nb, inc):
+                raise ValueError(
+                    f"Neighbourhood '{clean_nb}' belongs to {other_id} ({other_zone['zone_name']}), "
+                    f"which conflicts with selected zone {clean_zone_id} ({clean_zone_name})."
+                )
+
+    raise ValueError(
+        f"Unsupported neighbourhood '{clean_nb}' for Dhaka pilot zone {clean_zone_id} ({clean_zone_name}). "
+        f"Supported pilot areas: {', '.join(included)}."
+    )
+
+
 def normalize_area_type(area_type: Optional[str]) -> str:
     """
     Validate benchmark area_type against the 9 canonical segments (or legacy 'mixed').

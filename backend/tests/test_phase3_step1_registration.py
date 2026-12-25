@@ -145,13 +145,27 @@ class TestPhase3Step1Registration(unittest.TestCase):
                 db.query(OutletProduct).filter(OutletProduct.outlet_id == b_new["outlet_id"]).count(), 0
             )
 
+        # Unauthenticated /api/auth/onboarding/complete -> 401
+        self.assertEqual(self.client.post("/api/auth/onboarding/complete").status_code, 401)
+
+        # Cross-user onboarding completion protection: user_exist CANNOT complete user_new's outlet onboarding -> 403
+        headers_exist = {"Authorization": f"Bearer {data_exist['access_token']}"}
+        r_cross_onb = self.client.post(
+            f"/api/auth/onboarding/complete?outlet_id={b_new['outlet_id']}",
+            headers=headers_exist,
+        )
+        self.assertEqual(r_cross_onb.status_code, 403, r_cross_onb.text)
+
         # Check /api/auth/me & /api/auth/onboarding/complete & /api/auth/pilot-metadata
         headers_new = {"Authorization": f"Bearer {data_new['access_token']}"}
         r_me = self.client.get("/api/auth/me", headers=headers_new)
         self.assertEqual(r_me.status_code, 200)
         self.assertEqual(r_me.json()["shopkeeper_type"], "new")
 
-        r_comp = self.client.post("/api/auth/onboarding/complete", headers=headers_new)
+        r_comp = self.client.post(
+            f"/api/auth/onboarding/complete?outlet_id={b_new['outlet_id']}",
+            headers=headers_new,
+        )
         self.assertEqual(r_comp.status_code, 200)
         self.assertEqual(r_comp.json()["onboarding_status"], "completed")
         self.assertTrue(r_comp.json()["onboarding_completed"])
@@ -208,6 +222,36 @@ class TestPhase3Step1Registration(unittest.TestCase):
             },
         )
         self.assertEqual(r_bad_budget.status_code, 422)
+
+        # Inconsistent zone-neighbourhood combination (DHA-01 Central Dhaka + Gulshan from DHA-03) -> 422
+        r_conflict = self.client.post(
+            "/api/auth/register",
+            json={
+                "username": "conflict_zone_user",
+                "password": "password123",
+                "shopkeeper_type": "new",
+                "zone_id": "DHA-01",
+                "area": "Gulshan",
+                "initial_budget_bdt": 30000,
+            },
+        )
+        self.assertEqual(r_conflict.status_code, 422, r_conflict.text)
+        self.assertIn("conflicts with selected zone DHA-01", r_conflict.json()["detail"])
+
+        # Unsupported/unknown neighbourhood in Dhaka zone -> 422
+        r_unknown_nb = self.client.post(
+            "/api/auth/register",
+            json={
+                "username": "unknown_nb_user",
+                "password": "password123",
+                "shopkeeper_type": "new",
+                "zone_id": "DHA-01",
+                "area": "Atlantis",
+                "initial_budget_bdt": 30000,
+            },
+        )
+        self.assertEqual(r_unknown_nb.status_code, 422, r_unknown_nb.text)
+        self.assertIn("Unsupported neighbourhood", r_unknown_nb.json()["detail"])
 
         # Invalid shopkeeper_type -> 422
         r_bad_type = self.client.post(

@@ -26,6 +26,7 @@ from backend.locations import (
     VALID_BUSINESS_SIZES,
     VALID_SHOPKEEPER_TYPES,
     resolve_dhaka_zone,
+    validate_zone_neighbourhood,
     normalize_area_type,
     normalize_business_size,
 )
@@ -438,6 +439,7 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
 
     try:
         top_zone_id, top_zone_name = resolve_dhaka_zone(req.zone_id)
+        top_neighbourhood = validate_zone_neighbourhood(top_zone_id, req.area)
         top_area_type = (
             normalize_area_type(req.area_type)
             if req.area_type is not None
@@ -503,6 +505,10 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
 
         try:
             b_zone_id, b_zone_name = resolve_dhaka_zone(b.zone_id if b.zone_id is not None else top_zone_id)
+            b_neighbourhood = validate_zone_neighbourhood(
+                b_zone_id,
+                b.area if b.area is not None else (top_neighbourhood if top_neighbourhood is not None else req.area),
+            )
             b_area_type = (
                 normalize_area_type(b.area_type)
                 if b.area_type is not None
@@ -534,7 +540,7 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
                 city=b.city or req.city or "Dhaka",
                 zone_id=b_zone_id,
                 zone_name=b_zone_name,
-                neighbourhood=(b.area or req.area or "Dhanmondi").strip(),
+                neighbourhood=(b_neighbourhood or b.area or req.area or "Dhanmondi").strip(),
                 area_type=b_area_type,
                 has_refrigeration=bool(b.has_refrigeration or req.has_refrigeration),
                 initial_budget_poisha=budget_poisha if idx == 0 else None,
@@ -628,10 +634,16 @@ def get_current_user_profile(
 
 @router.post("/onboarding/complete", response_model=UserProfileResponse)
 def complete_user_onboarding(
+    outlet_id: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Mark the authenticated user's onboarding state as completed."""
+    """
+    Mark the authenticated user's onboarding state as completed.
+    If outlet_id is supplied, strictly verifies ownership (returns 403 for other users' outlets).
+    """
+    if outlet_id:
+        verify_outlet_access(outlet_id, current_user, db)
     current_user.onboarding_status = "completed"
     current_user.onboarding_completed = True
     db.commit()
@@ -668,6 +680,7 @@ def add_authorized_branch(
     if not existing_outlet:
         try:
             b_zone_id, b_zone_name = resolve_dhaka_zone(req.zone_id)
+            b_neighbourhood = validate_zone_neighbourhood(b_zone_id, req.area)
             b_area_type = (
                 normalize_area_type(req.area_type)
                 if req.area_type is not None
@@ -689,7 +702,7 @@ def add_authorized_branch(
             city=req.city or "Dhaka",
             zone_id=b_zone_id,
             zone_name=b_zone_name,
-            neighbourhood=req.area or "Dhanmondi",
+            neighbourhood=b_neighbourhood or req.area or "Dhanmondi",
             area_type=b_area_type,
             has_refrigeration=bool(req.has_refrigeration),
         )

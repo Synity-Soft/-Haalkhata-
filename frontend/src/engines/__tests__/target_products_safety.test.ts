@@ -1,15 +1,16 @@
 import { describe, it, expect } from 'vitest'
+import { format } from 'date-fns'
 import { calculateBatchClearingStrategy } from '@/mock/haalkhataFeatures'
 import { suggestDiscount } from '@/engines/discount'
 import { calculateBatchRisk } from '@/engines/expiry'
 import type { Batch, Product, Sale } from '@/types'
 
 describe('CRITICAL EXPIRY SAFETY: 4 Target Products Verification', () => {
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = format(new Date(), 'yyyy-MM-dd')
   const pastDateStr = (daysAgo: number) => {
     const d = new Date()
     d.setDate(d.getDate() - daysAgo)
-    return d.toISOString().slice(0, 10)
+    return format(d, 'yyyy-MM-dd')
   }
 
   // Target 1: জাফরান (15 days expired)

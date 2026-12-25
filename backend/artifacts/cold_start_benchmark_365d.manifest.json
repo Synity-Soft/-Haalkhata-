@@ -1,0 +1,63 @@
+{
+  "artifact_canonical_json_sha256": "421562ff2f271d06fa6eec0f84216df186112468ceea31e15086ea8498b5afb2",
+  "artifact_file_sha256": "7e521b14d9cf1a473d2540a168fce793f9c95edcf2bf6ad1f2ffb221066882b3",
+  "artifact_path": "backend/artifacts/cold_start_benchmark_365d.json",
+  "artifact_size_bytes": 2638958,
+  "calendar_days": 365,
+  "data_provenance": "synthetic_benchmark_cohort",
+  "sales_window_end": "2026-11-15",
+  "sales_window_start": "2025-11-16",
+  "schema_version": "3.2.1-365d",
+  "source_files": {
+    "outlet_products.csv": {
+      "relative_path": "DataSets/outlet_products.csv",
+      "row_count": 13256,
+      "sha256": "89fec05834775339268fef3bc18b7dea05bff2923eb9095666980bb22d58f676",
+      "size_bytes": 882336
+    },
+    "outlets.csv": {
+      "relative_path": "DataSets/outlets.csv",
+      "row_count": 200,
+      "sha256": "457644532e989b2fcd0b18fe6bbbfb096d38b360165f9005381ed48328f25715",
+      "size_bytes": 50985
+    },
+    "products.csv": {
+      "relative_path": "DataSets/products.csv",
+      "row_count": 260,
+      "sha256": "72f46135e4ffb98925a5363e4ef7bf53509d982610388de64d99806d30325d7f",
+      "size_bytes": 51816
+    },
+    "sales.csv": {
+      "relative_path": "DataSets/sales.csv",
+      "row_count": 834819,
+      "sha256": "26048644222487aecfc09e694af1cc2dc180b43611a78e9cbdc28ef371ebf35a",
+      "size_bytes": 105699661
+    }
+  },
+  "validation_summary": {
+    "active_outlet_product_links": 13256,
+    "benchmark_outlet_count": 200,
+    "catalog_product_count": 260,
+    "chilled_links_in_no_fridge_outlets_detected": 269,
+    "distinct_sales_dates_validated": 365,
+    "exact_cell_count": 45,
+    "exact_cells_below_min_n5": 26,
+    "exact_cells_meeting_min_n5": 19,
+    "exact_cells_zero_outlets": 9,
+    "exclusions_and_notes": [
+      "Exclusive 365-day DataSets/sales.csv window (2025-11-16..2026-11-15); bazarbondhu.db 107d window never touched.",
+      "Chilled links in has_refrigeration=False benchmark stores remain excluded at recommendation runtime (L6).",
+      "Premium supermarket global N=4 (<5) is flagged meets_min_cohort_threshold=false and backed by pooled Supermarket (N=28).",
+      "2 stocked (outlet, product) pairs recorded 0 sales across the 365d window and contribute 0.0 to conditional median & cohort mean."
+    ],
+    "inactive_outlet_product_links_excluded": 0,
+    "invalid_cost_skus_detected": [],
+    "invalid_perishable_shelf_life_skus_detected": [],
+    "outlet_id_range": "OUT001..OUT200",
+    "pooled_supermarket_outlets": 28,
+    "premium_supermarket_global_outlets": 4,
+    "sales_rows_validated": 834819,
+    "stocked_pairs_with_zero_sales_in_365d": 2
+  },
+  "window_isolation_policy": "exclusive_365d_csv_no_sqlite_mix"
+}

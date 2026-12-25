@@ -28,6 +28,16 @@ class DashboardReportingPeriod(BaseModel):
     days: int = Field(description="Number of calendar days in the reporting window")
 
 
+class DashboardTopProduct(BaseModel):
+    """Best-selling product computed from actual SQLite sales records."""
+    product_id: str
+    product_name: str
+    product_name_bn: Optional[str] = None
+    unit: str
+    quantity_sold: int
+    revenue_bdt: float
+
+
 class DashboardSummaryResponse(BaseModel):
     """
     Comprehensive operational summary for an outlet.
@@ -64,11 +74,31 @@ class DashboardSummaryResponse(BaseModel):
     units_sold_by_unit: Dict[str, float] = Field(
         description="Total units sold over the period grouped strictly by unit of measure"
     )
+    today_sales_revenue_bdt: float = Field(default=0.0, description="Sales revenue recorded on reference_date in BDT")
+    today_transactions_count: int = Field(default=0, description="Distinct transactions recorded on reference_date")
+    gross_profit_bdt: float = Field(default=0.0, description="Actual gross profit (sales - COGS) over reporting period")
+    cash_sales_bdt: float = Field(default=0.0, description="Cash-method sales revenue over reporting period")
+    top_selling_products: List[DashboardTopProduct] = Field(
+        default_factory=list,
+        description="Top-selling products over the reporting period"
+    )
 
 
 # -----------------------------------------------------------------------------
 # 2. Outlet Inventory Schemas
 # -----------------------------------------------------------------------------
+
+class InventoryBatchDetail(BaseModel):
+    """Granular batch detail nested inside an outlet inventory item."""
+    batch_id: str
+    remaining_quantity: int
+    initial_quantity: int
+    batch_received_date: str
+    expiry_date: str
+    batch_status: str
+    purchase_cost_per_unit_bdt: float
+    selling_price_per_unit_bdt: float
+
 
 class OutletInventoryItem(BaseModel):
     """Inventory record for a single distinct product stocked at an outlet."""
@@ -81,9 +111,17 @@ class OutletInventoryItem(BaseModel):
     active_batch_count: int = Field(description="Number of active positive-stock batches currently held")
     selling_price_bdt: Optional[float] = Field(default=None, description="Current catalog retail selling price in BDT")
     purchase_cost_bdt: Optional[float] = Field(default=None, description="Current catalog unit purchase cost in BDT")
+    reorder_point: int = Field(default=5, description="Reorder threshold from outlet_products")
+    minimum_stock_level: int = Field(default=1, description="Safety minimum stock level from outlet_products")
+    maximum_stock_level: int = Field(default=50, description="Maximum shelf capacity from outlet_products")
+    is_low_stock: bool = Field(default=False, description="True when available_quantity <= reorder_point")
     nearest_expiry_date: Optional[str] = Field(
         default=None,
         description="Earliest expiration date among currently stocked batches (YYYY-MM-DD)"
+    )
+    batches: List[InventoryBatchDetail] = Field(
+        default_factory=list,
+        description="Active unexpired batches ordered by FEFO (earliest expiry first)"
     )
 
 
@@ -173,3 +211,207 @@ class SalesTrendResponse(BaseModel):
     total_transactions: int = Field(description="Total customer transactions across the period")
     total_line_items: int = Field(description="Total sales line items across the period")
     trend: List[DailySalesPoint] = Field(description="Continuous daily chronological sales data points")
+
+
+# -----------------------------------------------------------------------------
+# 5. Write / Transactional Schemas (Products, Batches, Sales)
+# -----------------------------------------------------------------------------
+
+class ProductCreateRequest(BaseModel):
+    product_name: str = Field(..., min_length=1, max_length=128)
+    product_name_bn: Optional[str] = Field(default=None, max_length=128)
+    category: str = Field(..., min_length=1, max_length=64)
+    unit: str = Field(..., min_length=1, max_length=32)
+    selling_price_bdt: float = Field(..., gt=0)
+    purchase_cost_bdt: float = Field(..., ge=0)
+    reorder_point: int = Field(default=5, ge=0)
+    minimum_stock_level: int = Field(default=1, ge=0)
+    maximum_stock_level: int = Field(default=100, ge=1)
+    initial_quantity: int = Field(default=0, ge=0)
+    initial_expiry_date: Optional[str] = Field(default=None, description="YYYY-MM-DD")
+
+
+class ProductUpdateRequest(BaseModel):
+    product_name: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    product_name_bn: Optional[str] = Field(default=None, max_length=128)
+    category: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    unit: Optional[str] = Field(default=None, min_length=1, max_length=32)
+    selling_price_bdt: Optional[float] = Field(default=None, gt=0)
+    purchase_cost_bdt: Optional[float] = Field(default=None, ge=0)
+    reorder_point: Optional[int] = Field(default=None, ge=0)
+    minimum_stock_level: Optional[int] = Field(default=None, ge=0)
+    maximum_stock_level: Optional[int] = Field(default=None, ge=1)
+
+
+class ProductWriteResponse(BaseModel):
+    success: bool = True
+    outlet_id: str
+    product_id: str
+    outlet_product_id: str
+    batch_id: Optional[str] = None
+    item: OutletInventoryItem
+
+
+class BatchCreateRequest(BaseModel):
+    product_id: str = Field(..., min_length=1, max_length=32)
+    quantity: int = Field(..., gt=0)
+    expiry_date: str = Field(..., description="YYYY-MM-DD")
+    purchase_cost_per_unit_bdt: Optional[float] = Field(default=None, ge=0)
+    selling_price_per_unit_bdt: Optional[float] = Field(default=None, gt=0)
+    batch_received_date: Optional[str] = Field(default=None, description="YYYY-MM-DD")
+
+
+class BatchWriteResponse(BaseModel):
+    success: bool = True
+    outlet_id: str
+    product_id: str
+    batch: InventoryBatchDetail
+    new_available_quantity: float
+
+
+class SaleLineInput(BaseModel):
+    product_id: str = Field(..., min_length=1, max_length=32)
+    quantity: int = Field(..., gt=0)
+    unit_selling_price_bdt: Optional[float] = Field(default=None, gt=0)
+    discount_percentage: float = Field(default=0.0, ge=0.0, le=100.0)
+
+
+class SaleCreateRequest(BaseModel):
+    items: List[SaleLineInput] = Field(..., min_length=1)
+    payment_method: str = Field(default="Cash", min_length=1, max_length=32)
+    customer_segment: Optional[str] = Field(default="Household", max_length=64)
+    client_transaction_id: Optional[str] = Field(
+        default=None,
+        max_length=32,
+        description="Idempotency key to prevent duplicate sales on retries",
+    )
+
+
+class SaleBatchDeduction(BaseModel):
+    batch_id: str
+    deducted_quantity: int
+    remaining_quantity: int
+    expiry_date: str
+
+
+class SaleLineResult(BaseModel):
+    sale_id: str
+    product_id: str
+    product_name: str
+    quantity_sold: int
+    unit_selling_price_bdt: float
+    total_sales_bdt: float
+    new_available_quantity: float
+    batch_deductions: List[SaleBatchDeduction]
+
+
+class SaleCreateResponse(BaseModel):
+    success: bool = True
+    idempotent_replay: bool = False
+    transaction_id: str
+    outlet_id: str
+    sale_date: str
+    payment_method: str
+    total_amount_bdt: float
+    total_units_sold: int
+    items: List[SaleLineResult]
+
+
+class SaleRecordItem(BaseModel):
+    sale_id: str
+    transaction_id: str
+    product_id: str
+    product_name: str
+    product_name_bn: Optional[str] = None
+    batch_id: Optional[str] = None
+    sale_date: str
+    sale_time: Optional[str] = None
+    quantity_sold: int
+    unit_selling_price_bdt: float
+    total_sales_bdt: float
+    payment_method: str
+
+
+class OutletSalesListResponse(BaseModel):
+    outlet_id: str
+    total_records: int
+    items: List[SaleRecordItem]
+
+
+# -----------------------------------------------------------------------------
+# 6. Live Forecasting & Reorder Recommendation Schemas
+# -----------------------------------------------------------------------------
+
+class ProductForecastItem(BaseModel):
+    product_id: str
+    product_name: str
+    product_name_bn: Optional[str] = None
+    category: str
+    unit: str
+    current_stock: float
+    history_days_available: int
+    nonzero_sales_days_28d: int
+    observed_sales_7d: float
+    observed_sales_28d: float
+    forecast_7d: float
+    forecast_30d: float
+    daily_implied_demand_7d: float
+    daily_implied_demand_30d: float
+    forecast_method: str = Field(
+        description="'ml_hgb' (Trained ML) or 'statistical_fallback' (Weighted Moving Avg / Exp Smoothing)"
+    )
+    forecast_label: str = Field(
+        description="Human-readable transparency label distinguishing ML vs statistical forecasting"
+    )
+    data_source: str = Field(default="sqlite_live_sales")
+    explanation: str
+
+
+class OutletForecastsResponse(BaseModel):
+    success: bool = True
+    outlet_id: str
+    outlet_name: str
+    forecast_origin_date: str
+    total_products: int
+    ml_predicted_count: int
+    statistical_fallback_count: int
+    items: List[ProductForecastItem]
+
+
+class ReorderRecommendationItem(BaseModel):
+    product_id: str
+    product_name: str
+    product_name_bn: Optional[str] = None
+    category: str
+    unit: str
+    current_stock: float
+    reorder_point: int
+    minimum_stock_level: int
+    selling_price_bdt: float
+    purchase_cost_bdt: float
+    planning_days: int
+    safety_stock_days: int
+    expected_demand: float
+    forecast_7d: float
+    forecast_30d: float
+    safety_stock: float
+    suggested_reorder_qty: int
+    estimated_order_cost_bdt: float
+    needs_reorder: bool
+    urgency: str = Field(description="'CRITICAL' | 'REORDER' | 'OK'")
+    forecast_method: str
+    forecast_label: str
+    recommendation_method: str = Field(default="business_rule")
+    reason: str
+
+
+class ReorderRecommendationsResponse(BaseModel):
+    success: bool = True
+    outlet_id: str
+    outlet_name: str
+    forecast_origin_date: str
+    planning_days: int
+    safety_stock_days: int
+    total_products: int
+    items_needing_reorder: int
+    items: List[ReorderRecommendationItem]

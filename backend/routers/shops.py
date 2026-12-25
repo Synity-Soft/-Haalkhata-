@@ -7,12 +7,13 @@ Satisfies frontend /api/shops contract.
 """
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, HTTPException, status
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend.models import Outlet
+from backend.models import Outlet, User, UserOutlet
+from backend.security import get_current_user
 from backend.schemas.shop import ShopResponse
 
 router = APIRouter(prefix="/api", tags=["Shops & Outlets"])
@@ -21,20 +22,24 @@ router = APIRouter(prefix="/api", tags=["Shops & Outlets"])
 @router.get(
     "/shops",
     response_model=List[ShopResponse],
-    summary="List Retail Outlets",
-    description="Returns available retail outlets from the SQLite database. Supports optional area filtering and pagination."
+    summary="List Authorized Retail Outlets",
+    description="Returns retail outlets authorized for the authenticated user from SQLite."
 )
 def get_shops(
     area_type: Optional[str] = Query(None, description="Filter by area type classification"),
     limit: int = Query(default=200, ge=1, le=500, description="Maximum number of outlets to return"),
     offset: int = Query(default=0, ge=0, description="Offset for pagination"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[ShopResponse]:
     """
-    Retrieves retail outlets from the SQLite database.
-    Preserves canonical CSV IDs and attributes.
+    Retrieves retail outlets authorized for the authenticated user from SQLite.
     """
-    stmt = select(Outlet)
+    stmt = (
+        select(Outlet)
+        .join(UserOutlet, UserOutlet.outlet_id == Outlet.outlet_id)
+        .where(UserOutlet.user_id == current_user.id)
+    )
 
     if area_type:
         clean_area = area_type.strip()

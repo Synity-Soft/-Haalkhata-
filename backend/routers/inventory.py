@@ -2,21 +2,30 @@
 BazarBondhu AI — Outlet Inventory Router
 ========================================
 
-Exposes granular product-level inventory for a store.
-Aggregates active positive-stock batches per product with pricing and nearest expiration date.
+Exposes product-level inventory reads and authoritative SQLite writes
+(product creation/update and batch intake) scoped to authenticated outlet ownership.
 """
 
-from typing import Optional, List
-from fastapi import APIRouter, Depends, Query, HTTPException, status
-from sqlalchemy import select, func
+from typing import Optional
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend.models import Outlet, Product, OutletProduct, InventoryBatch
-from backend.mapping import resolve_canonical_shop
+from backend.models import Outlet
+from backend.security import verify_outlet_access
 from backend.schemas.business import (
     OutletInventoryResponse,
-    OutletInventoryItem,
+    ProductCreateRequest,
+    ProductUpdateRequest,
+    ProductWriteResponse,
+    BatchCreateRequest,
+    BatchWriteResponse,
+)
+from backend.services.inventory_service import (
+    list_outlet_inventory,
+    create_outlet_product,
+    update_outlet_product,
+    create_inventory_batch,
 )
 
 router = APIRouter(prefix="/api/v1/outlets", tags=["Business — Inventory"])
@@ -26,117 +35,63 @@ router = APIRouter(prefix="/api/v1/outlets", tags=["Business — Inventory"])
     "/{outlet_id}/inventory",
     response_model=OutletInventoryResponse,
     summary="Outlet Active Inventory",
-    description="Returns active positive-stock inventory grouped by product. Supports category filtering and pagination."
+    description="Returns outlet inventory grouped by product with low-stock flags and FEFO batch details.",
 )
 def get_outlet_inventory(
-    outlet_id: str,
     category: Optional[str] = Query(None, description="Optional category filter (e.g. 'Rice and grains')"),
+    search: Optional[str] = Query(None, description="Optional product name or ID search"),
+    include_out_of_stock: bool = Query(default=False, description="Include registered products with 0 stock"),
     limit: int = Query(default=50, ge=1, le=500, description="Maximum products per page"),
     offset: int = Query(default=0, ge=0, description="Pagination offset"),
+    outlet: Outlet = Depends(verify_outlet_access),
     db: Session = Depends(get_db),
 ) -> OutletInventoryResponse:
-    """
-    Retrieves distinct products currently holding positive available stock.
-    Preserves exact product identity and units; never substitutes multipacks.
-    """
-    clean_outlet = resolve_canonical_shop(outlet_id) or outlet_id.strip()
-    outlet = db.get(Outlet, clean_outlet)
-    if outlet is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Outlet '{clean_outlet}' not found in database."
-        )
-
-    # Base query for positive remaining stock across in-stock batches
-    base_stmt = (
-        select(
-            Product.product_id,
-            Product.product_name,
-            Product.product_name_bn,
-            Product.category,
-            Product.unit,
-            func.sum(InventoryBatch.remaining_quantity).label("available_quantity"),
-            func.count(InventoryBatch.batch_id).label("active_batch_count"),
-            func.min(InventoryBatch.expiry_date).label("nearest_expiry_date"),
-            OutletProduct.selling_price_poisha,
-            OutletProduct.purchase_cost_poisha,
-            Product.average_selling_price_poisha,
-            Product.average_cost_price_poisha,
-        )
-        .join(Product, InventoryBatch.product_id == Product.product_id)
-        .outerjoin(
-            OutletProduct,
-            (OutletProduct.outlet_id == InventoryBatch.outlet_id)
-            & (OutletProduct.product_id == InventoryBatch.product_id)
-        )
-        .where(InventoryBatch.outlet_id == clean_outlet)
-        .where(InventoryBatch.batch_status == "In stock")
-        .where(InventoryBatch.remaining_quantity > 0)
-    )
-
-    if category:
-        clean_cat = category.strip()
-        base_stmt = base_stmt.where(Product.category == clean_cat)
-
-    grouped_stmt = base_stmt.group_by(
-        Product.product_id,
-        Product.product_name,
-        Product.product_name_bn,
-        Product.category,
-        Product.unit,
-        OutletProduct.selling_price_poisha,
-        OutletProduct.purchase_cost_poisha,
-        Product.average_selling_price_poisha,
-        Product.average_cost_price_poisha,
-    )
-
-    # Total matching count subquery
-    count_subq = grouped_stmt.subquery()
-    total_matching = db.execute(select(func.count()).select_from(count_subq)).scalar_one() or 0
-
-    # Paginated query
-    paged_stmt = grouped_stmt.order_by(Product.product_id.asc()).offset(offset).limit(limit)
-    rows = db.execute(paged_stmt).all()
-
-    items = []
-    for r in rows:
-        # Determine selling price: prefer outlet_products, fallback to product catalog
-        if r.selling_price_poisha is not None:
-            sell_bdt = r.selling_price_poisha / 100.0
-        elif r.average_selling_price_poisha is not None:
-            sell_bdt = r.average_selling_price_poisha / 100.0
-        else:
-            sell_bdt = None
-
-        # Determine purchase cost: prefer outlet_products, fallback to product catalog
-        if r.purchase_cost_poisha is not None:
-            cost_bdt = r.purchase_cost_poisha / 100.0
-        elif r.average_cost_price_poisha is not None:
-            cost_bdt = r.average_cost_price_poisha / 100.0
-        else:
-            cost_bdt = None
-
-        items.append(
-            OutletInventoryItem(
-                product_id=r.product_id,
-                product_name=r.product_name,
-                product_name_bn=r.product_name_bn,
-                category=r.category,
-                unit=r.unit,
-                available_quantity=float(r.available_quantity),
-                active_batch_count=int(r.active_batch_count),
-                selling_price_bdt=round(sell_bdt, 2) if sell_bdt is not None else None,
-                purchase_cost_bdt=round(cost_bdt, 2) if cost_bdt is not None else None,
-                nearest_expiry_date=r.nearest_expiry_date.isoformat() if r.nearest_expiry_date else None,
-            )
-        )
-
-    return OutletInventoryResponse(
-        outlet_id=clean_outlet,
-        outlet_name=outlet.outlet_name,
-        total_matching_products=total_matching,
+    return list_outlet_inventory(
+        db=db,
+        outlet=outlet,
+        category=category,
+        search=search,
+        include_out_of_stock=include_out_of_stock,
         limit=limit,
         offset=offset,
-        category_filter=category,
-        items=items,
     )
+
+
+@router.post(
+    "/{outlet_id}/products",
+    response_model=ProductWriteResponse,
+    summary="Add Product to Outlet Catalog",
+)
+def add_outlet_product(
+    req: ProductCreateRequest,
+    outlet: Outlet = Depends(verify_outlet_access),
+    db: Session = Depends(get_db),
+) -> ProductWriteResponse:
+    return create_outlet_product(db=db, outlet=outlet, req=req)
+
+
+@router.put(
+    "/{outlet_id}/products/{product_id}",
+    response_model=ProductWriteResponse,
+    summary="Update Outlet Product Pricing & Thresholds",
+)
+def edit_outlet_product(
+    product_id: str,
+    req: ProductUpdateRequest,
+    outlet: Outlet = Depends(verify_outlet_access),
+    db: Session = Depends(get_db),
+) -> ProductWriteResponse:
+    return update_outlet_product(db=db, outlet=outlet, product_id=product_id, req=req)
+
+
+@router.post(
+    "/{outlet_id}/batches",
+    response_model=BatchWriteResponse,
+    summary="Receive New Inventory Batch",
+)
+def add_outlet_batch(
+    req: BatchCreateRequest,
+    outlet: Outlet = Depends(verify_outlet_access),
+    db: Session = Depends(get_db),
+) -> BatchWriteResponse:
+    return create_inventory_batch(db=db, outlet=outlet, req=req)

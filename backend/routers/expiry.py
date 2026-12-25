@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import Outlet, Product, InventoryBatch
-from backend.mapping import resolve_canonical_shop
+from backend.security import verify_outlet_access
 from backend.schemas.business import (
     ExpiryBatchesResponse,
     ExpiryBatchItem,
@@ -32,12 +32,12 @@ router = APIRouter(prefix="/api/v1/expiry", tags=["Business — Expiry & Spoilag
     description="Lists batches approaching expiration within lookahead window and batches past expiration. Separates upcoming from expired."
 )
 def get_expiry_batches(
-    outlet_id: str = Query(..., description="Outlet identifier (e.g. 'OUT003' or 'shop-garment-01')"),
     days: int = Query(default=30, ge=1, le=365, description="Lookahead window in days"),
-    reference_date: Optional[str] = Query(default="2026-11-16", description="Reference simulation date (YYYY-MM-DD)"),
+    reference_date: Optional[str] = Query(default=None, description="Reference date (YYYY-MM-DD); defaults to today"),
     status_filter: str = Query(default="all", description="Filter batches: 'all', 'upcoming', or 'expired'"),
     limit: int = Query(default=100, ge=1, le=500, description="Page limit for batch lists"),
     offset: int = Query(default=0, ge=0, description="Page offset"),
+    outlet: Outlet = Depends(verify_outlet_access),
     db: Session = Depends(get_db),
 ) -> ExpiryBatchesResponse:
     """
@@ -47,18 +47,11 @@ def get_expiry_batches(
     - Safely excludes zero-stock batches.
     - Cleanly separates upcoming clearance candidates from expired losses.
     """
-    # 1. Resolve & Validate Outlet
-    clean_outlet = resolve_canonical_shop(outlet_id) or outlet_id.strip()
-    outlet = db.get(Outlet, clean_outlet)
-    if outlet is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Outlet '{clean_outlet}' not found in database."
-        )
+    clean_outlet = outlet.outlet_id
 
-    # 2. Parse Reference Date
+    # 2. Parse Reference Date (defaults to today)
     try:
-        ref_d = date.fromisoformat(reference_date.strip()) if reference_date else date(2026, 11, 16)
+        ref_d = date.fromisoformat(reference_date.strip()) if reference_date else date.today()
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

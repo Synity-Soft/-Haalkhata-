@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from backend.database import get_db
+from backend.mapping import resolve_canonical_shop
 from backend.models import User, Outlet, UserOutlet
 
 logger = logging.getLogger("bazarbondhu.security")
@@ -237,28 +238,30 @@ def verify_outlet_access(
     Raises 404 if outlet does not exist.
     Raises 403 if user is not authorized to manage the outlet.
     """
+    clean_outlet = resolve_canonical_shop(outlet_id) or outlet_id.strip()
+
     link = db.execute(
         select(UserOutlet).where(
             UserOutlet.user_id == current_user.id,
-            UserOutlet.outlet_id == outlet_id,
+            UserOutlet.outlet_id == clean_outlet,
         )
     ).scalar_one_or_none()
 
     if not link:
         # Check if the outlet exists in the database
         outlet_exists = db.execute(
-            select(Outlet.outlet_id).where(Outlet.outlet_id == outlet_id)
+            select(Outlet.outlet_id).where(Outlet.outlet_id == clean_outlet)
         ).scalar_one_or_none()
 
         if not outlet_exists:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Outlet '{outlet_id}' does not exist.",
+                detail=f"Outlet '{clean_outlet}' does not exist.",
             )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access forbidden: User '{current_user.username}' is not authorized to access outlet '{outlet_id}'.",
+            detail=f"Access forbidden: User '{current_user.username}' is not authorized to access outlet '{clean_outlet}'.",
         )
 
-    outlet = db.execute(select(Outlet).where(Outlet.outlet_id == outlet_id)).scalar_one()
+    outlet = db.execute(select(Outlet).where(Outlet.outlet_id == clean_outlet)).scalar_one()
     return outlet

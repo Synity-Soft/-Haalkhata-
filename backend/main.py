@@ -44,6 +44,7 @@ from backend.routers import (
     predictions_router,
     dashboard_router,
     inventory_router,
+    sales_router,
     expiry_router,
     reports_router,
     auth_router,
@@ -215,6 +216,7 @@ app.include_router(shops_router)
 app.include_router(predictions_router)
 app.include_router(dashboard_router)
 app.include_router(inventory_router)
+app.include_router(sales_router)
 app.include_router(expiry_router)
 app.include_router(reports_router)
 app.include_router(auth_router, prefix="/api")

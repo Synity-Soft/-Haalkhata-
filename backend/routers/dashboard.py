@@ -7,17 +7,18 @@ Preserves unit-level isolation to prevent summing incompatible physical measures
 """
 
 from datetime import date, timedelta
-from typing import Optional, Dict
+from typing import Optional
 from fastapi import APIRouter, Depends, Query, HTTPException, status
-from sqlalchemy import select, func, distinct
+from sqlalchemy import select, func, distinct, desc
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import Outlet, Product, OutletProduct, InventoryBatch, Sale
-from backend.mapping import resolve_canonical_shop
+from backend.security import verify_outlet_access
 from backend.schemas.business import (
     DashboardSummaryResponse,
     DashboardReportingPeriod,
+    DashboardTopProduct,
 )
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["Business — Dashboard"])
@@ -27,34 +28,27 @@ router = APIRouter(prefix="/api/v1/dashboard", tags=["Business — Dashboard"])
     "/summary",
     response_model=DashboardSummaryResponse,
     summary="Outlet Dashboard Summary",
-    description="Returns high-level inventory, expiry, and sales metrics for a specified outlet. Aggregates inventory strictly by unit."
+    description="Returns high-level inventory, expiry, and sales metrics for an authenticated outlet."
 )
 def get_dashboard_summary(
-    outlet_id: str = Query(..., description="Outlet identifier (e.g. 'OUT003' or 'shop-garment-01')"),
     days: int = Query(default=30, ge=1, le=180, description="Reporting period in days for sales metrics"),
-    reference_date: Optional[str] = Query(default="2026-11-16", description="Reference simulation date (YYYY-MM-DD)"),
+    reference_date: Optional[str] = Query(default=None, description="Reference date (YYYY-MM-DD); defaults to today"),
+    outlet: Outlet = Depends(verify_outlet_access),
     db: Session = Depends(get_db),
 ) -> DashboardSummaryResponse:
     """
-    Computes dashboard KPIs:
+    Computes dashboard KPIs strictly for the authenticated user's authorized outlet:
     - Distinct stocked products & total catalog SKUs
     - Current available stock grouped strictly by original unit
     - Low-stock count based on verified catalog reorder points
     - Batches expiring in 7 and 30 days vs already expired
-    - Gross sales revenue and volume grouped by unit for reporting period
+    - Gross sales revenue, today's sales, gross profit, cash sales, and top-selling products
     """
-    # 1. Resolve & Validate Outlet
-    clean_outlet = resolve_canonical_shop(outlet_id) or outlet_id.strip()
-    outlet = db.get(Outlet, clean_outlet)
-    if outlet is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Outlet '{clean_outlet}' not found in database."
-        )
+    clean_outlet = outlet.outlet_id
 
-    # 2. Parse Reference Date
+    # 2. Parse Reference Date (defaults to today)
     try:
-        ref_d = date.fromisoformat(reference_date.strip()) if reference_date else date(2026, 11, 16)
+        ref_d = date.fromisoformat(reference_date.strip()) if reference_date else date.today()
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -145,16 +139,43 @@ def get_dashboard_summary(
         select(func.max(Sale.sale_date)).where(Sale.outlet_id == clean_outlet)
     ).scalar()
 
-    sales_end = min(ref_d, max_sale_d) if max_sale_d else ref_d
+    if max_sale_d and max_sale_d <= ref_d and (ref_d - max_sale_d).days < days:
+        sales_end = ref_d
+    else:
+        sales_end = min(ref_d, max_sale_d) if max_sale_d else ref_d
     sales_start = sales_end - timedelta(days=days - 1)
 
     # 9. Sales Aggregation
-    sales_poisha = db.execute(
+    sales_totals = db.execute(
+        select(
+            func.coalesce(func.sum(Sale.total_sales_poisha), 0),
+            func.coalesce(func.sum(Sale.quantity_sold * Sale.unit_cost_price_poisha), 0),
+        )
+        .where(Sale.outlet_id == clean_outlet)
+        .where(Sale.sale_date >= sales_start)
+        .where(Sale.sale_date <= sales_end)
+    ).fetchone()
+    sales_poisha = int(sales_totals[0] or 0)
+    cogs_poisha = int(sales_totals[1] or 0)
+
+    cash_poisha = db.execute(
         select(func.coalesce(func.sum(Sale.total_sales_poisha), 0))
         .where(Sale.outlet_id == clean_outlet)
         .where(Sale.sale_date >= sales_start)
         .where(Sale.sale_date <= sales_end)
+        .where(func.lower(Sale.payment_method) == "cash")
     ).scalar_one() or 0
+
+    today_totals = db.execute(
+        select(
+            func.coalesce(func.sum(Sale.total_sales_poisha), 0),
+            func.count(distinct(Sale.transaction_id)),
+        )
+        .where(Sale.outlet_id == clean_outlet)
+        .where(Sale.sale_date == ref_d)
+    ).fetchone()
+    today_sales_poisha = int(today_totals[0] or 0)
+    today_tx_count = int(today_totals[1] or 0)
 
     tx_count = db.execute(
         select(func.count(distinct(Sale.transaction_id)))
@@ -184,6 +205,35 @@ def get_dashboard_summary(
     ).all()
     units_sold_by_unit = {r.unit: float(r.total_sold) for r in sold_by_unit_rows}
 
+    top_rows = db.execute(
+        select(
+            Product.product_id,
+            Product.product_name,
+            Product.product_name_bn,
+            Product.unit,
+            func.sum(Sale.quantity_sold).label("qty_sold"),
+            func.sum(Sale.total_sales_poisha).label("rev_poisha"),
+        )
+        .join(Product, Sale.product_id == Product.product_id)
+        .where(Sale.outlet_id == clean_outlet)
+        .where(Sale.sale_date >= sales_start)
+        .where(Sale.sale_date <= sales_end)
+        .group_by(Product.product_id, Product.product_name, Product.product_name_bn, Product.unit)
+        .order_by(desc("rev_poisha"))
+        .limit(5)
+    ).all()
+    top_products = [
+        DashboardTopProduct(
+            product_id=r.product_id,
+            product_name=r.product_name,
+            product_name_bn=r.product_name_bn,
+            unit=r.unit,
+            quantity_sold=int(r.qty_sold or 0),
+            revenue_bdt=round((r.rev_poisha or 0) / 100.0, 2),
+        )
+        for r in top_rows
+    ]
+
     return DashboardSummaryResponse(
         outlet_id=clean_outlet,
         outlet_name=outlet.outlet_name,
@@ -205,4 +255,9 @@ def get_dashboard_summary(
         sales_transactions_count=tx_count,
         sales_line_items_count=line_items_count,
         units_sold_by_unit=units_sold_by_unit,
+        today_sales_revenue_bdt=round(today_sales_poisha / 100.0, 2),
+        today_transactions_count=today_tx_count,
+        gross_profit_bdt=round((sales_poisha - cogs_poisha) / 100.0, 2),
+        cash_sales_bdt=round(cash_poisha / 100.0, 2),
+        top_selling_products=top_products,
     )

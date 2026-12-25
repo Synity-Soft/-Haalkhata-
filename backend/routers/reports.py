@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import Outlet, Product, Sale
-from backend.mapping import resolve_canonical_shop
+from backend.security import verify_outlet_access
 from backend.schemas.business import (
     SalesTrendResponse,
     DailySalesPoint,
@@ -30,9 +30,9 @@ router = APIRouter(prefix="/api/v1/reports", tags=["Business — Reports & Analy
     description="Returns daily revenue and transaction time-series. Automatically fills calendar gaps with zero revenue."
 )
 def get_sales_trend(
-    outlet_id: str = Query(..., description="Outlet identifier (e.g. 'OUT003' or 'shop-garment-01')"),
     days: int = Query(default=30, ge=1, le=180, description="Reporting window duration in days"),
-    end_date: Optional[str] = Query(default=None, description="End date of the trend (YYYY-MM-DD); defaults to latest recorded sale"),
+    end_date: Optional[str] = Query(default=None, description="End date of the trend (YYYY-MM-DD)"),
+    outlet: Outlet = Depends(verify_outlet_access),
     db: Session = Depends(get_db),
 ) -> SalesTrendResponse:
     """
@@ -42,14 +42,7 @@ def get_sales_trend(
     - Daily units sold grouped strictly by unit of measure
     - Zero-fills any missing calendar dates to ensure continuous series
     """
-    # 1. Resolve & Validate Outlet
-    clean_outlet = resolve_canonical_shop(outlet_id) or outlet_id.strip()
-    outlet = db.get(Outlet, clean_outlet)
-    if outlet is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Outlet '{clean_outlet}' not found in database."
-        )
+    clean_outlet = outlet.outlet_id
 
     # 2. Determine Time Window
     if end_date:
@@ -61,10 +54,14 @@ def get_sales_trend(
                 detail=f"Invalid end_date format '{end_date}'. Expected YYYY-MM-DD."
             )
     else:
+        today_d = date.today()
         max_d = db.execute(
             select(func.max(Sale.sale_date)).where(Sale.outlet_id == clean_outlet)
         ).scalar()
-        trend_end = max_d if max_d else date(2026, 11, 15)
+        if max_d and (today_d - max_d).days < days:
+            trend_end = max(today_d, max_d)
+        else:
+            trend_end = max_d if max_d else today_d
 
     trend_start = trend_end - timedelta(days=days - 1)
 

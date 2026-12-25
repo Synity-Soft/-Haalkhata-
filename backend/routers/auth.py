@@ -11,13 +11,13 @@ Secure, production-grade authentication with:
 
 import uuid
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, date, timedelta, timezone
 from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from backend.database import get_db
 from backend.models import (
@@ -117,15 +117,34 @@ class AuthResult(BaseModel):
 def _seed_demo_outlet_inventory_if_empty(db: Session, demo_outlet_id: str, tag: str) -> None:
     """
     Populate an isolated demo outlet with starter products, batches, sales, and wastage
-    cloned from reference outlet OUT001 when the demo outlet has no catalog items yet.
+    cloned from reference outlet OUT001 and date-shifted so sales end yesterday (`date.today() - 1d`).
     Preserves strict multi-branch isolation (demo accounts still own only OUT-DEMO-*).
     """
+    target_end_date = date.today() - timedelta(days=1)
+
     has_products = db.execute(
         select(OutletProduct.outlet_product_id)
         .where(OutletProduct.outlet_id == demo_outlet_id)
         .limit(1)
     ).scalar_one_or_none()
     if has_products:
+        # If previously seeded with frozen 2026-11-15 demo records, align dates forward once
+        max_demo_sale = db.execute(
+            select(func.max(Sale.sale_date)).where(Sale.outlet_id == demo_outlet_id)
+        ).scalar()
+        if max_demo_sale and max_demo_sale <= date(2026, 11, 15):
+            shift = target_end_date - date(2026, 11, 15)
+            if shift.days > 0:
+                for b in db.execute(select(InventoryBatch).where(InventoryBatch.outlet_id == demo_outlet_id)).scalars().all():
+                    b.batch_received_date = b.batch_received_date + shift
+                    if b.manufacturing_date:
+                        b.manufacturing_date = b.manufacturing_date + shift
+                    b.expiry_date = b.expiry_date + shift
+                for s in db.execute(select(Sale).where(Sale.outlet_id == demo_outlet_id)).scalars().all():
+                    s.sale_date = s.sale_date + shift
+                for w in db.execute(select(WastageRecord).where(WastageRecord.outlet_id == demo_outlet_id)).scalars().all():
+                    w.wastage_date = w.wastage_date + shift
+                db.flush()
         return
 
     ref_outlet = db.execute(select(Outlet).where(Outlet.outlet_id == "OUT001")).scalar_one_or_none()
@@ -133,6 +152,7 @@ def _seed_demo_outlet_inventory_if_empty(db: Session, demo_outlet_id: str, tag: 
         return
 
     prefix = f"DEMO-{tag}-"
+    shift = target_end_date - date(2026, 11, 15)
 
     ref_ops = db.execute(select(OutletProduct).where(OutletProduct.outlet_id == "OUT001")).scalars().all()
     for op in ref_ops:
@@ -160,9 +180,9 @@ def _seed_demo_outlet_inventory_if_empty(db: Session, demo_outlet_id: str, tag: 
             outlet_id=demo_outlet_id,
             product_id=b.product_id,
             supplier_id=b.supplier_id,
-            batch_received_date=b.batch_received_date,
-            manufacturing_date=b.manufacturing_date,
-            expiry_date=b.expiry_date,
+            batch_received_date=b.batch_received_date + shift,
+            manufacturing_date=(b.manufacturing_date + shift) if b.manufacturing_date else None,
+            expiry_date=b.expiry_date + shift,
             initial_quantity=b.initial_quantity,
             remaining_quantity=b.remaining_quantity,
             purchase_cost_per_unit_poisha=b.purchase_cost_per_unit_poisha,
@@ -180,7 +200,7 @@ def _seed_demo_outlet_inventory_if_empty(db: Session, demo_outlet_id: str, tag: 
             outlet_id=demo_outlet_id,
             product_id=s.product_id,
             batch_id=batch_id_map.get(s.batch_id) if s.batch_id else None,
-            sale_date=s.sale_date,
+            sale_date=s.sale_date + shift,
             sale_time=s.sale_time,
             quantity_sold=s.quantity_sold,
             unit_selling_price_poisha=s.unit_selling_price_poisha,
@@ -198,7 +218,7 @@ def _seed_demo_outlet_inventory_if_empty(db: Session, demo_outlet_id: str, tag: 
             outlet_id=demo_outlet_id,
             product_id=w.product_id,
             batch_id=batch_id_map.get(w.batch_id) if w.batch_id else None,
-            wastage_date=w.wastage_date,
+            wastage_date=w.wastage_date + shift,
             wasted_quantity=w.wasted_quantity,
             wastage_reason=w.wastage_reason,
             unit_cost_poisha=w.unit_cost_poisha,

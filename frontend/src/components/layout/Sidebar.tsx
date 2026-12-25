@@ -20,10 +20,12 @@ import {
   Plus,
   MapPin,
   Store,
+  Sparkles,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useLang } from '@/i18n'
 import { useAuth } from '@/context/AuthContext'
+import { shouldShowStarterResumeLink } from '@/lib/starterUi'
 import { ProfileModal } from '@/components/profile/ProfileModal'
 
 interface SidebarProps {
@@ -137,6 +139,29 @@ export function Sidebar({ isOpen = true }: SidebarProps) {
               </NavLink>
             )
           })}
+
+          {/* Resume Smart Shop Starter only while New Shopkeeper onboarding is incomplete */}
+          {shouldShowStarterResumeLink(user) && (
+            <NavLink
+              to="/onboarding/starter"
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center rounded-xl font-bold transition-all duration-150 border border-emerald-400/60 bg-emerald-50/80 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100',
+                  collapsed
+                    ? 'w-11 h-11 mx-auto justify-center p-0'
+                    : 'gap-2.5 px-3 py-2.5 w-full text-xs'
+                )
+              }
+              title={lang === 'bn' ? 'স্মার্ট শপ স্টার্টার' : 'Smart Shop Starter'}
+            >
+              <Sparkles className="w-4 h-4 flex-shrink-0 text-emerald-600" />
+              {!collapsed && (
+                <span className="truncate">
+                  {lang === 'bn' ? 'স্টার্টার সেটআপ সম্পূর্ণ করুন' : 'Resume Starter Setup'}
+                </span>
+              )}
+            </NavLink>
+          )}
 
           {/* Direct Menu Bar Shortcut to Add Branch */}
           <div className="pt-2">

@@ -109,10 +109,17 @@ export function validateBdtDecimal(
   }
 }
 
+function normalizeOptionalString(val: string | null | undefined): string | null {
+  if (val === null || val === undefined) return null
+  const trimmed = String(val).trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 function normalizeMonetaryForFingerprint(
   val: ColdStartMonetaryInput | null | undefined
 ): string | null {
-  if (val === null || val === undefined || val === '') return null
+  if (val === null || val === undefined) return null
+  if (typeof val === 'string' && val.trim() === '') return null
   const res = validateBdtDecimal(val)
   if (res.valid && res.poisha !== undefined) {
     return String(res.poisha)
@@ -123,31 +130,149 @@ function normalizeMonetaryForFingerprint(
 export type StarterApplyFingerprintInput = Omit<
   StarterAssortmentApplyRequest,
   'idempotency_key'
->
+> & {
+  outlet_id?: string | null
+}
+
+export interface StarterApplyCanonicalOptions {
+  /**
+   * Approved unit costs by product_id in integer poisha (e.g., from
+   * ColdStartRecommendationsResponse.items[].estimated_unit_cost_poisha).
+   * Ensures omitting optional unit_cost_bdt matches explicitly passing the
+   * snapshot-approved cost, mirroring backend starter_apply_service.
+   */
+  approvedUnitCostsPoisha?: Readonly<Record<string, number>>
+  /**
+   * Approved snapshot budget in integer poisha (e.g., from
+   * budget_summary.initial_product_budget_poisha). Ensures omitting
+   * initial_product_budget_bdt matches explicitly passing the approved budget.
+   */
+  approvedBudgetPoisha?: number | null
+}
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
+  try {
+    if (typeof globalThis.atob !== 'function') return null
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/')
+    const padLen = (4 - (normalized.length % 4)) % 4
+    const padded = normalized + '='.repeat(padLen)
+    const binary = globalThis.atob(padded)
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    const text = new TextDecoder().decode(bytes)
+    const parsed = JSON.parse(text)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+function extractSnapshotClaimsHints(token: string): {
+  budgetPoisha: number | null
+  unitCostsPoisha: Record<string, number>
+} {
+  const parts = token.trim().split('.')
+  if (parts.length !== 3) {
+    return { budgetPoisha: null, unitCostsPoisha: {} }
+  }
+  const claims = decodeBase64UrlJson(parts[1])
+  if (!claims || claims.type !== 'cold_start_snapshot') {
+    return { budgetPoisha: null, unitCostsPoisha: {} }
+  }
+
+  const budgetPoisha =
+    typeof claims.budget_poisha === 'number' && Number.isSafeInteger(claims.budget_poisha)
+      ? claims.budget_poisha
+      : null
+
+  const unitCostsPoisha: Record<string, number> = {}
+  if (claims.items && typeof claims.items === 'object') {
+    for (const [pid, pair] of Object.entries(claims.items as Record<string, unknown>)) {
+      if (Array.isArray(pair) && pair.length >= 2 && typeof pair[1] === 'number' && Number.isSafeInteger(pair[1])) {
+        unitCostsPoisha[pid.trim()] = pair[1]
+      }
+    }
+  }
+
+  return { budgetPoisha, unitCostsPoisha }
+}
 
 /**
  * Produces a deterministic fingerprint string for an apply payload (excluding idempotency_key)
- * so identical retries reuse the same key while any mutation regenerates a new key.
+ * aligned with backend starter_apply_service canonicalization:
+ * - sorts items by trimmed product_id
+ * - resolves omitted approved unit_cost_bdt and budget against snapshot hints when available
+ * - normalizes inactive batch_received_date / expiry_date to null when not receiving stock
+ * - preserves omitted batch_received_date as null when active (never invents client date.today())
+ * - normalizes monetary fields into integer-poisha canonical strings
  */
 export function computeStarterApplyFingerprint(
-  payload: StarterApplyFingerprintInput
+  payload: StarterApplyFingerprintInput,
+  options?: StarterApplyCanonicalOptions
 ): string {
+  const trimmedToken = String(payload.recommendation_token ?? '').trim()
+  const tokenHints = extractSnapshotClaimsHints(trimmedToken)
+  const confirmStockReceived = Boolean(payload.confirm_stock_received)
+
+  let normalizedBudgetPoisha = normalizeMonetaryForFingerprint(
+    payload.initial_product_budget_bdt
+  )
+  if (normalizedBudgetPoisha === null) {
+    const fallbackBudget =
+      options?.approvedBudgetPoisha ?? tokenHints.budgetPoisha
+    if (
+      fallbackBudget !== null &&
+      fallbackBudget !== undefined &&
+      Number.isSafeInteger(fallbackBudget) &&
+      fallbackBudget > 0
+    ) {
+      normalizedBudgetPoisha = String(fallbackBudget)
+    }
+  }
+
+  const normalizedItems = (payload.items || [])
+    .map((item) => {
+      const pid = String(item.product_id ?? '').trim()
+      const receivedQty = Number(item.received_qty ?? 0)
+      const isReceivingBatch = confirmStockReceived && receivedQty > 0
+
+      let unitCostPoisha = normalizeMonetaryForFingerprint(item.unit_cost_bdt)
+      if (unitCostPoisha === null) {
+        const approvedCost =
+          options?.approvedUnitCostsPoisha?.[pid] ?? tokenHints.unitCostsPoisha[pid]
+        if (
+          approvedCost !== undefined &&
+          Number.isSafeInteger(approvedCost) &&
+          approvedCost > 0
+        ) {
+          unitCostPoisha = String(approvedCost)
+        }
+      }
+
+      return {
+        product_id: pid,
+        recommended_qty: Number(item.recommended_qty),
+        unit_cost_poisha: unitCostPoisha,
+        selling_price_poisha: normalizeMonetaryForFingerprint(item.selling_price_bdt),
+        received_qty: receivedQty,
+        batch_received_date: isReceivingBatch
+          ? normalizeOptionalString(item.batch_received_date)
+          : null,
+        expiry_date: isReceivingBatch
+          ? normalizeOptionalString(item.expiry_date)
+          : null,
+      }
+    })
+    .sort((a, b) =>
+      a.product_id < b.product_id ? -1 : a.product_id > b.product_id ? 1 : 0
+    )
+
   const canonical = {
-    recommendation_token: payload.recommendation_token,
+    outlet_id: normalizeOptionalString(payload.outlet_id),
+    recommendation_token: trimmedToken,
     budget_confirmed: Boolean(payload.budget_confirmed),
-    initial_product_budget_poisha: normalizeMonetaryForFingerprint(
-      payload.initial_product_budget_bdt
-    ),
-    confirm_stock_received: Boolean(payload.confirm_stock_received),
-    items: (payload.items || []).map((item) => ({
-      product_id: item.product_id,
-      recommended_qty: item.recommended_qty,
-      unit_cost_poisha: normalizeMonetaryForFingerprint(item.unit_cost_bdt),
-      selling_price_poisha: normalizeMonetaryForFingerprint(item.selling_price_bdt),
-      received_qty: item.received_qty ?? 0,
-      batch_received_date: item.batch_received_date ?? null,
-      expiry_date: item.expiry_date ?? null,
-    })),
+    initial_product_budget_poisha: normalizedBudgetPoisha,
+    confirm_stock_received: confirmStockReceived,
+    items: normalizedItems,
   }
 
   return JSON.stringify(canonical)
@@ -158,10 +283,19 @@ export function generateIdempotencyKey(): string {
   if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
     return cryptoObj.randomUUID()
   }
-  const ts = Date.now().toString(36)
-  const randA = Math.random().toString(36).slice(2, 10)
-  const randB = Math.random().toString(36).slice(2, 10)
-  return `cs-${ts}-${randA}-${randB}`.slice(0, 64)
+
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    cryptoObj.getRandomValues(bytes)
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+
+  throw new Error(
+    'Secure randomness unavailable: crypto.randomUUID or crypto.getRandomValues is required to generate an idempotency key.'
+  )
 }
 
 export interface IdempotencyState {
@@ -175,13 +309,14 @@ export interface IdempotencyState {
  */
 export function resolveApplyIdempotencyKey(
   currentState: IdempotencyState,
-  payload: StarterApplyFingerprintInput
+  payload: StarterApplyFingerprintInput,
+  options?: StarterApplyCanonicalOptions
 ): {
   idempotencyKey: string
   nextState: { key: string; fingerprint: string }
   reused: boolean
 } {
-  const nextFingerprint = computeStarterApplyFingerprint(payload)
+  const nextFingerprint = computeStarterApplyFingerprint(payload, options)
   if (currentState.key && currentState.fingerprint === nextFingerprint) {
     return {
       idempotencyKey: currentState.key,

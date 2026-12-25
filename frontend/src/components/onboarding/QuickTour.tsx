@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { useLocation } from 'react-router-dom'
 import { ShoppingBag, Truck, Clock, ArrowRight, Check, Sparkles } from 'lucide-react'
 import { SoftIcon, ProductIcon } from '@/components/ui'
 import { cn } from '@/lib/utils'
@@ -6,6 +7,7 @@ import { cn } from '@/lib/utils'
 const TOUR_STORAGE_KEY = 'hb_tour_completed'
 
 export function QuickTour() {
+  const { pathname } = useLocation()
   const [isOpen, setIsOpen] = useState(false)
   const [step, setStep] = useState(0)
 
@@ -29,7 +31,7 @@ export function QuickTour() {
     setIsOpen(false)
   }
 
-  if (!isOpen) return null
+  if (!isOpen || pathname.startsWith('/onboarding')) return null
 
   const slides = [
     {

@@ -2,7 +2,12 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react'
 import type { AuthBranch, AuthUser, Shop, ShopkeeperType } from '@/types'
 import { db } from '@/db/schema'
-import { api } from '@/lib/api'
+import { api, type StarterAssortmentApplyResponse } from '@/lib/api'
+import {
+  applyBackendProfileToUser,
+  applyCompletionFromStarterApplyResponse,
+  performManualOnboardingComplete,
+} from '@/lib/starterUi'
 
 export interface StoredUser extends AuthUser {
   password: string
@@ -57,7 +62,9 @@ interface AuthContextValue {
   login: (username: string, password: string) => Promise<{ success: boolean; error?: string; user?: AuthUser }>
   register: (data: RegisterData) => Promise<{ success: boolean; error?: string; user?: AuthUser; onboardingRoute?: string }>
   updateProfile: (data: UpdateProfileData) => Promise<{ success: boolean; error?: string }>
-  completeOnboarding: () => Promise<void>
+  completeOnboarding: () => Promise<{ success: boolean; error?: string }>
+  refreshProfile: () => Promise<AuthUser | null>
+  syncOnboardingFromApply: (applyRes: StarterAssortmentApplyResponse) => Promise<void>
   logout: () => void
 }
 
@@ -208,29 +215,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               })
           }
         } else {
-          // If valid token exists, refresh branches from backend to keep authorization synchronized
-          api.authBranches()
-            .then((res) => {
-              if (res && res.success && res.branches && res.branches.length > 0) {
-                const updatedBranches = res.branches.map(mapBackendBranch)
-                setUser((prev) => {
-                  if (!prev) return prev
-                  const updated = { ...prev, branches: updatedBranches }
-                  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated))
-                  return updated
-                })
-                const validIds = updatedBranches.map((b) => b.id)
-                const currentSelected = localStorage.getItem('hb-selected-shop-id')
-                if (!currentSelected || !validIds.includes(currentSelected)) {
-                  const primary = updatedBranches.find((b) => b.is_primary) || updatedBranches[0]
-                  if (primary) {
-                    localStorage.setItem('hb-selected-shop-id', primary.id)
+          // If valid token exists, refresh authoritative user profile + branches from backend
+          api.authProfile()
+            .then((profile) => {
+              if (profile && profile.id) {
+                setUser((prev) =>
+                  applyBackendProfileToUser(
+                    prev,
+                    profile,
+                    mapBackendBranch,
+                    localStorage,
+                    AUTH_STORAGE_KEY
+                  )
+                )
+                const updatedBranches = Array.isArray(profile.branches)
+                  ? profile.branches.map(mapBackendBranch)
+                  : []
+                if (updatedBranches.length > 0) {
+                  const validIds = updatedBranches.map((b: AuthBranch) => b.id)
+                  const currentSelected = localStorage.getItem('hb-selected-shop-id')
+                  if (!currentSelected || !validIds.includes(currentSelected)) {
+                    const primary =
+                      updatedBranches.find((b: AuthBranch) => b.is_primary) || updatedBranches[0]
+                    if (primary) {
+                      localStorage.setItem('hb-selected-shop-id', primary.id)
+                    }
                   }
                 }
               }
             })
             .catch((err) => {
-              console.warn('Could not refresh branches on init:', err)
+              console.warn('Could not refresh profile on init:', err)
             })
         }
       }
@@ -550,24 +565,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const completeOnboarding = async () => {
+  const refreshProfile = async (): Promise<AuthUser | null> => {
+    if (!api.getAuthToken()) return user
     try {
-      if (api.getAuthToken()) {
-        await api.completeOnboarding()
-      }
+      const profile = await api.authProfile()
+      if (!profile || !profile.id) return null
+      const nextUser = applyBackendProfileToUser(
+        user,
+        profile,
+        mapBackendBranch,
+        localStorage,
+        AUTH_STORAGE_KEY
+      )
+      setUser(nextUser)
+      return nextUser
     } catch (err) {
-      console.warn('Could not persist onboarding completion to backend:', err)
+      console.warn('Could not refresh backend user profile:', err)
+      return null
     }
-    setUser((prev) => {
-      if (!prev) return prev
-      const updated: AuthUser = {
-        ...prev,
-        onboarding_status: 'completed',
-        onboarding_completed: true,
-      }
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated))
-      return updated
+  }
+
+  const syncOnboardingFromApply = async (applyRes: StarterAssortmentApplyResponse) => {
+    if (
+      applyRes.success !== true ||
+      applyRes.onboarding_completed !== true ||
+      applyRes.onboarding_status !== 'completed'
+    ) {
+      return
+    }
+    const refreshed = await refreshProfile()
+    if (!refreshed) {
+      setUser((prev) =>
+        applyCompletionFromStarterApplyResponse(prev, applyRes, localStorage, AUTH_STORAGE_KEY)
+      )
+    }
+  }
+
+  const completeOnboarding = async (): Promise<{ success: boolean; error?: string }> => {
+    const res = await performManualOnboardingComplete({
+      currentUser: user,
+      hasAuthToken: Boolean(api.getAuthToken()),
+      completeOnboardingApi: () => api.completeOnboarding(),
+      mapBranchFn: mapBackendBranch,
+      storage: localStorage,
+      authStorageKey: AUTH_STORAGE_KEY,
     })
+    if (res.success && res.user) {
+      setUser(res.user)
+    }
+    return { success: res.success, error: res.error }
   }
 
   const updateProfile = async (data: UpdateProfileData): Promise<{ success: boolean; error?: string }> => {
@@ -622,6 +668,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         register,
         updateProfile,
         completeOnboarding,
+        refreshProfile,
+        syncOnboardingFromApply,
         logout,
       }}
     >

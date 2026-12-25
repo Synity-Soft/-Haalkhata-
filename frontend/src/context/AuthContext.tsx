@@ -1,6 +1,6 @@
 // Authentication context and provider for Haalkhata ERP
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react'
-import type { AuthUser, Shop } from '@/types'
+import type { AuthBranch, AuthUser, Shop, ShopkeeperType } from '@/types'
 import { db } from '@/db/schema'
 import { api } from '@/lib/api'
 
@@ -10,19 +10,33 @@ export interface StoredUser extends AuthUser {
 
 export interface RegisterBranchInput {
   name: string
+  country?: string
   district: string
+  city?: string
+  zone_id?: string
   area: string
+  area_type?: string
+  business_size?: string
+  has_refrigeration?: boolean
 }
 
 export interface RegisterData {
   username: string
   password: string
+  shopkeeper_type?: ShopkeeperType
   fullName?: string
   shopName?: string
   phone?: string
   address?: string
+  country?: string
   district?: string
+  city?: string
+  zone_id?: string
   area?: string
+  area_type?: string
+  business_size?: string
+  has_refrigeration?: boolean
+  initial_budget_bdt?: number
   branches?: RegisterBranchInput[]
 }
 
@@ -40,9 +54,10 @@ interface AuthContextValue {
   user: AuthUser | null
   isAuthenticated: boolean
   isLoading: boolean
-  login: (username: string, password: string) => Promise<{ success: boolean; error?: string }>
-  register: (data: RegisterData) => Promise<{ success: boolean; error?: string }>
+  login: (username: string, password: string) => Promise<{ success: boolean; error?: string; user?: AuthUser }>
+  register: (data: RegisterData) => Promise<{ success: boolean; error?: string; user?: AuthUser; onboardingRoute?: string }>
   updateProfile: (data: UpdateProfileData) => Promise<{ success: boolean; error?: string }>
+  completeOnboarding: () => Promise<void>
   logout: () => void
 }
 
@@ -103,6 +118,42 @@ function saveStoredUsers(users: StoredUser[]): void {
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
+function mapBackendBranch(b: any): AuthBranch {
+  return {
+    id: b.outlet_id || b.id,
+    name: b.outlet_name || b.name,
+    outlet_id: b.outlet_id || b.id,
+    outlet_name: b.outlet_name || b.name,
+    outlet_type: b.outlet_type,
+    country: b.country || 'Bangladesh',
+    district: b.district || '',
+    city: b.city || b.district || '',
+    zone_id: b.zone_id || undefined,
+    zone_name: b.zone_name || undefined,
+    neighbourhood: b.neighbourhood || b.area || '',
+    area: b.area || b.neighbourhood || '',
+    area_type: b.area_type || undefined,
+    business_size: b.business_size || undefined,
+    has_refrigeration: !!b.has_refrigeration,
+    initial_budget_bdt: b.initial_budget_bdt ?? null,
+    role: b.role || 'owner',
+    is_primary: !!b.is_primary,
+  }
+}
+
+export function getOnboardingRouteForUser(user?: AuthUser | null): string {
+  if (!user || user.onboarding_completed || user.onboarding_status === 'completed') {
+    return '/'
+  }
+  if (user.shopkeeper_type === 'new' || user.onboarding_status === 'pending_starter_kit') {
+    return '/onboarding/starter'
+  }
+  if (user.onboarding_status === 'pending_existing_stock') {
+    return '/onboarding/existing'
+  }
+  return '/'
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -161,17 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           api.authBranches()
             .then((res) => {
               if (res && res.success && res.branches && res.branches.length > 0) {
-                const updatedBranches = res.branches.map((b: any) => ({
-                  id: b.outlet_id,
-                  name: b.outlet_name,
-                  outlet_id: b.outlet_id,
-                  outlet_name: b.outlet_name,
-                  outlet_type: b.outlet_type,
-                  district: b.district || '',
-                  area: b.area || '',
-                  role: b.role || 'owner',
-                  is_primary: !!b.is_primary,
-                }))
+                const updatedBranches = res.branches.map(mapBackendBranch)
                 setUser((prev) => {
                   if (!prev) return prev
                   const updated = { ...prev, branches: updatedBranches }
@@ -200,7 +241,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const login = async (username: string, password: string): Promise<{ success: boolean; error?: string }> => {
+  const login = async (username: string, password: string): Promise<{ success: boolean; error?: string; user?: AuthUser }> => {
     const cleanUsername = username.trim().toLowerCase()
     const cleanPassword = password.trim()
 
@@ -225,17 +266,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           role: res.user.role || 'Shop Owner',
           phone: res.user.phone || '',
           address: res.user.address || '',
-          branches: res.user.branches?.map((b: any) => ({
-            id: b.outlet_id || b.id,
-            name: b.outlet_name || b.name,
-            outlet_id: b.outlet_id || b.id,
-            outlet_name: b.outlet_name || b.name,
-            outlet_type: b.outlet_type,
-            district: b.district || '',
-            area: b.area || '',
-            role: b.role || 'owner',
-            is_primary: !!b.is_primary,
-          })),
+          district: res.user.district || '',
+          area: res.user.area || '',
+          shopkeeper_type: res.user.shopkeeper_type || 'existing',
+          onboarding_status: res.user.onboarding_status || 'completed',
+          onboarding_completed: res.user.onboarding_completed !== undefined ? !!res.user.onboarding_completed : true,
+          branches: res.user.branches?.map(mapBackendBranch),
           createdAt: res.user.createdAt || res.user.created_at,
         }
 
@@ -255,7 +291,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         setUser(authUser)
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser))
-        return { success: true }
+        return { success: true, user: authUser }
       } else if (res && res.error) {
         // Backend returned explicit failure. Check local demo accounts before failing
         const localUsers = getStoredUsers()
@@ -304,9 +340,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { success: true }
   }
 
-  const register = async (data: RegisterData): Promise<{ success: boolean; error?: string }> => {
+  const register = async (
+    data: RegisterData
+  ): Promise<{ success: boolean; error?: string; user?: AuthUser; onboardingRoute?: string }> => {
     const cleanUsername = data.username.trim().toLowerCase()
     const cleanPassword = data.password.trim()
+    const shopkeeperType: ShopkeeperType = data.shopkeeper_type === 'new' ? 'new' : 'existing'
 
     if (!cleanUsername || !cleanPassword) {
       return { success: false, error: 'Please enter both username and password.' }
@@ -320,23 +359,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { success: false, error: 'Password must be at least 4 characters long.' }
     }
 
+    if (shopkeeperType === 'new' && data.initial_budget_bdt !== undefined && data.initial_budget_bdt <= 0) {
+      return { success: false, error: 'Initial budget must be greater than 0 BDT.' }
+    }
+
     // 1. Sync with centralized backend (makes account available across all devices and browsers)
     let backendUserId: string | undefined
-    let backendBranches: any[] | undefined
+    let backendUserPayload: any
+    let backendBranches: AuthBranch[] | undefined
     try {
       const res = await api.authRegister({
         username: cleanUsername,
         password: cleanPassword,
+        shopkeeper_type: shopkeeperType,
         fullName: data.fullName?.trim() || data.username.trim(),
         shopName: data.shopName?.trim() || 'হালখাতা স্টোর',
         phone: data.phone?.trim() || '',
         address: data.address?.trim() || '',
-        district: data.district || '',
+        country: data.country || 'Bangladesh',
+        district: data.district || 'Dhaka',
+        city: data.city || 'Dhaka',
+        zone_id: data.zone_id,
         area: data.area || '',
+        area_type: data.area_type,
+        business_size: data.business_size,
+        has_refrigeration: !!data.has_refrigeration,
+        initial_budget_bdt: shopkeeperType === 'new' ? data.initial_budget_bdt : undefined,
         branches: data.branches?.map((b) => ({
           name: b.name || `${b.area || ''}, ${b.district || ''}`.trim() || 'Branch',
-          district: b.district,
-          area: b.area,
+          country: b.country || data.country || 'Bangladesh',
+          district: b.district || data.district || 'Dhaka',
+          city: b.city || data.city || 'Dhaka',
+          zone_id: b.zone_id || data.zone_id,
+          area: b.area || data.area || '',
+          area_type: b.area_type || data.area_type,
+          business_size: b.business_size || data.business_size,
+          has_refrigeration: b.has_refrigeration ?? !!data.has_refrigeration,
         })),
       })
       if (res && !res.success && res.error) {
@@ -348,23 +406,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (res.user?.id) {
           backendUserId = res.user.id
+          backendUserPayload = res.user
         }
         if (Array.isArray(res.user?.branches) && res.user.branches.length > 0) {
-          backendBranches = res.user.branches.map((b: any) => ({
-            id: b.outlet_id || b.id,
-            name: b.outlet_name || b.name,
-            outlet_id: b.outlet_id || b.id,
-            outlet_name: b.outlet_name || b.name,
-            outlet_type: b.outlet_type,
-            district: b.district || '',
-            area: b.area || '',
-            role: b.role || 'owner',
-            is_primary: !!b.is_primary,
-          }))
+          backendBranches = res.user.branches.map(mapBackendBranch)
         }
       }
     } catch (apiErr: any) {
-      console.warn('Backend registration failed, saving locally:', apiErr)
+      console.warn('Backend registration failed:', apiErr)
+      if (apiErr?.status >= 400 && apiErr?.status < 500) {
+        return {
+          success: false,
+          error: apiErr.detail || apiErr.message || 'Invalid registration data.',
+        }
+      }
       if (apiErr?.status >= 500) {
         return {
           success: false,
@@ -379,19 +434,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { success: false, error: 'Username already taken. Please choose another username.' }
     }
 
+    const onboardingStatus =
+      backendUserPayload?.onboarding_status ||
+      (shopkeeperType === 'new' ? 'pending_starter_kit' : 'pending_existing_stock')
+    const onboardingCompleted =
+      backendUserPayload?.onboarding_completed !== undefined
+        ? !!backendUserPayload.onboarding_completed
+        : false
+
     const newUser: StoredUser = {
       id: backendUserId || `user-${Date.now()}`,
       username: data.username.trim(),
       password: backendUserId ? '' : cleanPassword,
-      fullName: data.fullName?.trim() || data.username.trim(),
-      shopName: data.shopName?.trim() || 'Smart Grocery',
+      fullName: backendUserPayload?.fullName || data.fullName?.trim() || data.username.trim(),
+      shopName: backendUserPayload?.shopName || data.shopName?.trim() || 'Smart Grocery',
       role: 'Shop Owner',
       phone: data.phone?.trim() || '',
       address: data.address?.trim() || (data.area && data.district ? `${data.area}, ${data.district}` : ''),
-      district: data.district || 'ঢাকা',
-      area: data.area || 'ধানমন্ডি',
+      district: backendUserPayload?.district || data.district || 'Dhaka',
+      area: backendUserPayload?.area || data.area || '',
+      shopkeeper_type: backendUserPayload?.shopkeeper_type || shopkeeperType,
+      onboarding_status: onboardingStatus,
+      onboarding_completed: onboardingCompleted,
       branches: backendBranches,
-      createdAt: new Date().toISOString(),
+      createdAt: backendUserPayload?.createdAt || new Date().toISOString(),
     }
 
     // Seed authorized backend branches (or offline fallback branches) into Dexie DB
@@ -468,13 +534,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       address: newUser.address,
       district: newUser.district,
       area: newUser.area,
+      shopkeeper_type: newUser.shopkeeper_type,
+      onboarding_status: newUser.onboarding_status,
+      onboarding_completed: newUser.onboarding_completed,
       branches: newUser.branches,
       createdAt: newUser.createdAt,
     }
 
     setUser(authUser)
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser))
-    return { success: true }
+    return {
+      success: true,
+      user: authUser,
+      onboardingRoute: getOnboardingRouteForUser(authUser),
+    }
+  }
+
+  const completeOnboarding = async () => {
+    try {
+      if (api.getAuthToken()) {
+        await api.completeOnboarding()
+      }
+    } catch (err) {
+      console.warn('Could not persist onboarding completion to backend:', err)
+    }
+    setUser((prev) => {
+      if (!prev) return prev
+      const updated: AuthUser = {
+        ...prev,
+        onboarding_status: 'completed',
+        onboarding_completed: true,
+      }
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated))
+      return updated
+    })
   }
 
   const updateProfile = async (data: UpdateProfileData): Promise<{ success: boolean; error?: string }> => {
@@ -528,6 +621,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         login,
         register,
         updateProfile,
+        completeOnboarding,
         logout,
       }}
     >

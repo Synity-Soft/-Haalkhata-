@@ -14,11 +14,23 @@ export type ProductCategory =
 export type ExpiryRisk = 'expired' | 'high' | 'medium' | 'low' | 'safe'
 export type ExpiryTier = 'EXPIRED' | 'EXPIRING_TODAY' | 'NEAR_EXPIRY' | 'SAFE'
 
+export type ShopkeeperType = 'existing' | 'new'
+export type OnboardingStatus = 'pending_existing_stock' | 'pending_starter_kit' | 'completed'
+
 export interface AuthBranch {
   id: string
   name: string
+  country?: string
   district?: string
+  city?: string
+  zone_id?: string
+  zone_name?: string
+  neighbourhood?: string
   area?: string
+  area_type?: string
+  business_size?: string
+  has_refrigeration?: boolean
+  initial_budget_bdt?: number | null
   outlet_id?: string
   outlet_name?: string
   outlet_type?: string
@@ -36,6 +48,9 @@ export interface AuthUser {
   address?: string
   district?: string
   area?: string
+  shopkeeper_type?: ShopkeeperType
+  onboarding_status?: OnboardingStatus | string
+  onboarding_completed?: boolean
   branches?: AuthBranch[]
   createdAt?: string
 }

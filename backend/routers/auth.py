@@ -20,6 +20,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 
 from backend.database import get_db
+from backend.locations import (
+    DHAKA_PILOT_ZONES,
+    BENCHMARK_AREA_TYPES,
+    VALID_BUSINESS_SIZES,
+    VALID_SHOPKEEPER_TYPES,
+    resolve_dhaka_zone,
+    normalize_area_type,
+    normalize_business_size,
+)
 from backend.models import (
     User,
     Outlet,
@@ -47,17 +56,33 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 class BranchInput(BaseModel):
     id: Optional[str] = None
     name: str = Field(..., min_length=1)
-    district: Optional[str] = None
+    country: Optional[str] = "Bangladesh"
+    district: Optional[str] = "Dhaka"
+    city: Optional[str] = "Dhaka"
+    zone_id: Optional[str] = None
+    zone_name: Optional[str] = None
     area: Optional[str] = None
-    outlet_type: Optional[str] = "Retail"
+    area_type: Optional[str] = None
+    business_size: Optional[str] = None
+    has_refrigeration: bool = False
+    outlet_type: Optional[str] = "Grocery shop"
 
 
 class BranchSummary(BaseModel):
     outlet_id: str
     outlet_name: str
     outlet_type: str
+    country: Optional[str] = "Bangladesh"
     district: Optional[str] = None
+    city: Optional[str] = None
+    zone_id: Optional[str] = None
+    zone_name: Optional[str] = None
+    neighbourhood: Optional[str] = None
     area: Optional[str] = None
+    area_type: Optional[str] = None
+    business_size: Optional[str] = None
+    has_refrigeration: bool = False
+    initial_budget_bdt: Optional[float] = None
     role: str
     is_primary: bool
 
@@ -81,12 +106,20 @@ class LoginRequest(BaseModel):
 class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3)
     password: str = Field(..., min_length=4)
+    shopkeeper_type: str = Field(default="existing")
     fullName: Optional[str] = None
     shopName: Optional[str] = None
     phone: Optional[str] = None
     address: Optional[str] = None
-    district: Optional[str] = None
+    country: Optional[str] = "Bangladesh"
+    district: Optional[str] = "Dhaka"
+    city: Optional[str] = "Dhaka"
+    zone_id: Optional[str] = None
     area: Optional[str] = None
+    area_type: Optional[str] = None
+    business_size: Optional[str] = None
+    has_refrigeration: bool = False
+    initial_budget_bdt: Optional[float] = None
     branches: Optional[List[BranchInput]] = None
 
 
@@ -100,6 +133,9 @@ class UserProfileResponse(BaseModel):
     address: str
     district: Optional[str] = None
     area: Optional[str] = None
+    shopkeeper_type: str = "existing"
+    onboarding_status: str = "completed"
+    onboarding_completed: bool = True
     createdAt: str
     branches: Optional[List[BranchSummary]] = None
 
@@ -305,8 +341,21 @@ def get_user_branch_summaries(user_id: str, db: Session) -> List[BranchSummary]:
             outlet_id=o.outlet_id,
             outlet_name=o.outlet_name,
             outlet_type=o.outlet_type,
+            country=o.country or "Bangladesh",
             district=o.district,
+            city=o.city,
+            zone_id=o.zone_id,
+            zone_name=o.zone_name,
+            neighbourhood=o.neighbourhood,
             area=o.neighbourhood or o.area_type,
+            area_type=o.area_type,
+            business_size=o.business_size,
+            has_refrigeration=bool(o.has_refrigeration),
+            initial_budget_bdt=(
+                round(o.initial_budget_poisha / 100.0, 2)
+                if o.initial_budget_poisha is not None
+                else None
+            ),
             role=uo.role,
             is_primary=uo.is_primary,
         )
@@ -314,13 +363,46 @@ def get_user_branch_summaries(user_id: str, db: Session) -> List[BranchSummary]:
     ]
 
 
+def _build_user_profile_response(user: User, db: Session) -> UserProfileResponse:
+    branches = get_user_branch_summaries(user.id, db)
+    return UserProfileResponse(
+        id=user.id,
+        username=user.username,
+        fullName=user.full_name or user.username,
+        shopName=user.shop_name or "হালখাতা স্টোর",
+        role=user.role,
+        phone=user.phone or "",
+        address=user.address or "",
+        district=user.district,
+        area=user.area,
+        shopkeeper_type=getattr(user, "shopkeeper_type", None) or "existing",
+        onboarding_status=getattr(user, "onboarding_status", None) or "completed",
+        onboarding_completed=bool(getattr(user, "onboarding_completed", True)),
+        createdAt=user.created_at,
+        branches=branches,
+    )
+
+
 # ─── Auth Endpoints ───────────────────────────────────────────────────────────
+
+@router.get("/pilot-metadata")
+def get_dhaka_pilot_metadata():
+    """Return canonical Dhaka City Pilot zones, market area types, and business sizes."""
+    return {
+        "country": "Bangladesh",
+        "city": "Dhaka",
+        "zones": DHAKA_PILOT_ZONES,
+        "area_types": BENCHMARK_AREA_TYPES,
+        "business_sizes": VALID_BUSINESS_SIZES,
+    }
+
 
 @router.post("/register", response_model=AuthResult)
 def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
     """
-    Registers a new user account with Argon2id password hashing,
-    synchronizes multiple physical store branches, and issues a 24h JWT token.
+    Registers a new user account with Argon2id password hashing, two-journey
+    shopkeeper onboarding state, Dhaka pilot zone + market environment metadata,
+    multi-branch ownership links, and a 24h JWT access token.
     """
     clean_username = req.username.strip().lower()
     clean_password = req.password.strip()
@@ -329,6 +411,44 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
         return AuthResult(success=False, error="Username must be at least 3 characters long.")
     if len(clean_password) < 4:
         return AuthResult(success=False, error="Password must be at least 4 characters long.")
+
+    clean_shopkeeper_type = (req.shopkeeper_type or "existing").strip().lower()
+    if clean_shopkeeper_type not in VALID_SHOPKEEPER_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid shopkeeper_type '{req.shopkeeper_type}'. Must be 'existing' or 'new'.",
+        )
+
+    if clean_shopkeeper_type == "new":
+        if req.initial_budget_bdt is not None and req.initial_budget_bdt <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Initial budget (initial_budget_bdt) must be greater than 0 BDT for a new shopkeeper.",
+            )
+        budget_poisha = (
+            int(round(float(req.initial_budget_bdt) * 100))
+            if req.initial_budget_bdt is not None
+            else None
+        )
+        onboarding_status = "pending_starter_kit"
+    else:
+        # Existing shopkeepers are never required to supply a startup budget
+        budget_poisha = None
+        onboarding_status = "pending_existing_stock"
+
+    try:
+        top_zone_id, top_zone_name = resolve_dhaka_zone(req.zone_id)
+        top_area_type = (
+            normalize_area_type(req.area_type)
+            if req.area_type is not None
+            else "mixed"
+        )
+        top_business_size = normalize_business_size(req.business_size)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
 
     # Check for duplicate username
     existing = db.execute(select(User).where(User.username == clean_username)).scalar_one_or_none()
@@ -350,8 +470,11 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
         role="Shop Owner",
         phone=req.phone or "",
         address=req.address or "",
-        district=req.district or "",
+        district=req.district or "Dhaka",
         area=req.area or "",
+        shopkeeper_type=clean_shopkeeper_type,
+        onboarding_status=onboarding_status,
+        onboarding_completed=False,
         created_at=now_iso,
     )
     db.add(new_user)
@@ -361,16 +484,41 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
     created_branches: List[BranchInput] = []
     if req.branches and len(req.branches) > 0:
         created_branches = req.branches
-    elif req.shopName:
+    else:
         created_branches = [BranchInput(
-            name=req.shopName,
-            district=req.district,
+            name=req.shopName or "হালখাতা স্টোর",
+            country=req.country or "Bangladesh",
+            district=req.district or "Dhaka",
+            city=req.city or "Dhaka",
+            zone_id=top_zone_id,
             area=req.area,
-            outlet_type="Retail",
+            area_type=top_area_type,
+            business_size=top_business_size,
+            has_refrigeration=req.has_refrigeration,
+            outlet_type="Grocery shop",
         )]
 
     for idx, b in enumerate(created_branches):
         outlet_id = b.id if (b.id and b.id.startswith("OUT")) else f"OUT-{uuid.uuid4().hex[:8].upper()}"
+
+        try:
+            b_zone_id, b_zone_name = resolve_dhaka_zone(b.zone_id if b.zone_id is not None else top_zone_id)
+            b_area_type = (
+                normalize_area_type(b.area_type)
+                if b.area_type is not None
+                else top_area_type
+            )
+            b_business_size = (
+                normalize_business_size(b.business_size)
+                if b.business_size is not None
+                else top_business_size
+            )
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            )
 
         # Ensure Outlet record exists in DB
         existing_outlet = db.execute(select(Outlet).where(Outlet.outlet_id == outlet_id)).scalar_one_or_none()
@@ -378,11 +526,18 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
             new_outlet = Outlet(
                 outlet_id=outlet_id,
                 outlet_name=b.name,
-                outlet_type=b.outlet_type or "Retail",
+                outlet_type=b.outlet_type or "Grocery shop",
+                business_size=b_business_size,
+                country=(b.country or req.country or "Bangladesh").strip(),
+                division="Dhaka" if (b_zone_id or (b.district or req.district or "").lower() == "dhaka") else None,
                 district=b.district or req.district or "Dhaka",
-                city=b.district or req.district or "Dhaka",
-                neighbourhood=b.area or req.area or "Dhanmondi",
-                area_type="mixed",
+                city=b.city or req.city or "Dhaka",
+                zone_id=b_zone_id,
+                zone_name=b_zone_name,
+                neighbourhood=(b.area or req.area or "Dhanmondi").strip(),
+                area_type=b_area_type,
+                has_refrigeration=bool(b.has_refrigeration or req.has_refrigeration),
+                initial_budget_poisha=budget_poisha if idx == 0 else None,
             )
             db.add(new_outlet)
             db.flush()
@@ -406,25 +561,11 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
         "role": new_user.role,
     })
 
-    branches = get_user_branch_summaries(new_user.id, db)
-
     return AuthResult(
         success=True,
         access_token=token,
         token_type="bearer",
-        user=UserProfileResponse(
-            id=new_user.id,
-            username=new_user.username,
-            fullName=new_user.full_name or new_user.username,
-            shopName=new_user.shop_name or "হালখাতা স্টোর",
-            role=new_user.role,
-            phone=new_user.phone or "",
-            address=new_user.address or "",
-            district=new_user.district,
-            area=new_user.area,
-            createdAt=new_user.created_at,
-            branches=branches,
-        ),
+        user=_build_user_profile_response(new_user, db),
     )
 
 
@@ -466,29 +607,15 @@ def login_user(req: LoginRequest, db: Session = Depends(get_db)):
         "role": user.role,
     })
 
-    branches = get_user_branch_summaries(user.id, db)
-
     return AuthResult(
         success=True,
         access_token=token,
         token_type="bearer",
-        user=UserProfileResponse(
-            id=user.id,
-            username=user.username,
-            fullName=user.full_name or user.username,
-            shopName=user.shop_name or "হালখাতা স্টোর",
-            role=user.role,
-            phone=user.phone or "",
-            address=user.address or "",
-            district=user.district,
-            area=user.area,
-            createdAt=user.created_at,
-            branches=branches,
-        ),
+        user=_build_user_profile_response(user, db),
     )
 
 
-# ─── Protected Multi-Branch Endpoints ─────────────────────────────────────────
+# ─── Protected Multi-Branch & Onboarding Endpoints ────────────────────────────
 
 @router.get("/me", response_model=UserProfileResponse)
 def get_current_user_profile(
@@ -496,20 +623,20 @@ def get_current_user_profile(
     db: Session = Depends(get_db),
 ):
     """Retrieve authenticated user's profile and authorized branches."""
-    branches = get_user_branch_summaries(current_user.id, db)
-    return UserProfileResponse(
-        id=current_user.id,
-        username=current_user.username,
-        fullName=current_user.full_name or current_user.username,
-        shopName=current_user.shop_name or "হালখাতা স্টোর",
-        role=current_user.role,
-        phone=current_user.phone or "",
-        address=current_user.address or "",
-        district=current_user.district,
-        area=current_user.area,
-        createdAt=current_user.created_at,
-        branches=branches,
-    )
+    return _build_user_profile_response(current_user, db)
+
+
+@router.post("/onboarding/complete", response_model=UserProfileResponse)
+def complete_user_onboarding(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mark the authenticated user's onboarding state as completed."""
+    current_user.onboarding_status = "completed"
+    current_user.onboarding_completed = True
+    db.commit()
+    db.refresh(current_user)
+    return _build_user_profile_response(current_user, db)
 
 
 @router.get("/branches", response_model=BranchesListResponse)
@@ -539,14 +666,32 @@ def add_authorized_branch(
     # Create Outlet record if it doesn't already exist
     existing_outlet = db.execute(select(Outlet).where(Outlet.outlet_id == outlet_id)).scalar_one_or_none()
     if not existing_outlet:
+        try:
+            b_zone_id, b_zone_name = resolve_dhaka_zone(req.zone_id)
+            b_area_type = (
+                normalize_area_type(req.area_type)
+                if req.area_type is not None
+                else "mixed"
+            )
+            b_business_size = normalize_business_size(req.business_size)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            )
         new_outlet = Outlet(
             outlet_id=outlet_id,
             outlet_name=req.name,
-            outlet_type=req.outlet_type or "Retail",
+            outlet_type=req.outlet_type or "Grocery shop",
+            business_size=b_business_size,
+            country=(req.country or "Bangladesh").strip(),
             district=req.district or "Dhaka",
-            city=req.district or "Dhaka",
+            city=req.city or "Dhaka",
+            zone_id=b_zone_id,
+            zone_name=b_zone_name,
             neighbourhood=req.area or "Dhanmondi",
-            area_type="mixed",
+            area_type=b_area_type,
+            has_refrigeration=bool(req.has_refrigeration),
         )
         db.add(new_outlet)
         db.flush()

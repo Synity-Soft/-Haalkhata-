@@ -9,7 +9,7 @@ Configured for SQLite with strict foreign key enforcement and Write-Ahead Loggin
 import os
 from pathlib import Path
 from typing import Generator
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Session
 
 # Centralized DB path resolving to repo root
@@ -48,6 +48,44 @@ SessionLocal = sessionmaker(
 class Base(DeclarativeBase):
     """Base declarative class for all SQLAlchemy 2.0 domain models."""
     pass
+
+
+def ensure_phase3_schema_columns(target_engine=engine) -> None:
+    """
+    Safely apply additive, non-destructive column migrations for Phase 3 Step 1
+    on existing SQLite databases without touching or deleting existing rows.
+    """
+    insp = inspect(target_engine)
+    existing_tables = set(insp.get_table_names())
+
+    migrations = {
+        "users": [
+            ("shopkeeper_type", "VARCHAR(32) NOT NULL DEFAULT 'existing'"),
+            ("onboarding_status", "VARCHAR(32) NOT NULL DEFAULT 'completed'"),
+            ("onboarding_completed", "BOOLEAN NOT NULL DEFAULT 1"),
+        ],
+        "outlets": [
+            ("country", "VARCHAR(64) NOT NULL DEFAULT 'Bangladesh'"),
+            ("zone_id", "VARCHAR(16)"),
+            ("zone_name", "VARCHAR(64)"),
+            ("initial_budget_poisha", "INTEGER"),
+        ],
+    }
+
+    with target_engine.begin() as conn:
+        for table_name, cols in migrations.items():
+            if table_name not in existing_tables:
+                continue
+            existing_cols = {c["name"] for c in insp.get_columns(table_name)}
+            for col_name, col_ddl in cols:
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
+        if "outlets" in existing_tables:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_outlets_zone_id ON outlets (zone_id)"))
+
+
+# Apply additive schema updates if the local persistent SQLite DB already exists
+ensure_phase3_schema_columns(engine)
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -21,30 +21,39 @@ import {
   MapPin,
   Plus,
   Trash2,
+  Wallet,
+  ThermometerSnowflake,
+  Compass,
 } from 'lucide-react'
-import { useAuth } from '@/context/AuthContext'
+import { useAuth, getOnboardingRouteForUser } from '@/context/AuthContext'
 import { useLang } from '@/i18n'
 import { useTheme } from '@/providers/ThemeProvider'
 import { cn } from '@/lib/utils'
 import { CrateAnimation } from '@/components/motion'
+import {
+  DHAKA_PILOT_ZONES,
+  BENCHMARK_AREA_TYPES,
+  BUSINESS_SIZES,
+} from '@/lib/locations'
+import type { ShopkeeperType } from '@/types'
 
 const BD_DISTRICTS = [
-  'ঢাকা (Dhaka)',
-  'চট্টগ্রাম (Chattogram)',
-  'রাজশাহী (Rajshahi)',
-  'খুলনা (Khulna)',
-  'সিলেট (Sylhet)',
-  'বরিশাল (Barishal)',
-  'রংপুর (Rangpur)',
-  'ময়মনসিংহ (Mymensingh)',
-  'কুমিল্লা (Cumilla)',
-  'গাজীপুর (Gazipur)',
-  'নারায়ণগঞ্জ (Narayanganj)',
-  'বগুড়া (Bogura)',
-  'দিনাজপুর (Dinajpur)',
-  'যশোর (Jashore)',
-  'কক্সবাজার (Cox\'s Bazar)',
-  'টাঙ্গাইল (Tangail)',
+  'Dhaka',
+  'Chattogram',
+  'Rajshahi',
+  'Khulna',
+  'Sylhet',
+  'Barishal',
+  'Rangpur',
+  'Mymensingh',
+  'Cumilla',
+  'Gazipur',
+  'Narayanganj',
+  'Bogura',
+  'Dinajpur',
+  'Jashore',
+  "Cox's Bazar",
+  'Tangail',
 ]
 
 export default function AuthPage() {
@@ -62,10 +71,16 @@ export default function AuthPage() {
   const [fullName, setFullName] = useState('')
   const [shopName, setShopName] = useState('')
 
-  // District & Branch location states (User Request #2)
-  const [primaryDistrict, setPrimaryDistrict] = useState('ঢাকা (Dhaka)')
-  const [primaryArea, setPrimaryArea] = useState('ধানমন্ডি ৯/এ')
-  const [extraBranches, setExtraBranches] = useState<Array<{ name: string; district: string; area: string }>>([])
+  // Two-Journey & Dhaka Pilot Profile states (Phase 3 Step 1)
+  const [shopkeeperType, setShopkeeperType] = useState<ShopkeeperType>('existing')
+  const [primaryDistrict, setPrimaryDistrict] = useState('Dhaka')
+  const [selectedZoneId, setSelectedZoneId] = useState('DHA-01')
+  const [primaryArea, setPrimaryArea] = useState('Dhanmondi')
+  const [selectedAreaType, setSelectedAreaType] = useState('Middle-income residential')
+  const [selectedBusinessSize, setSelectedBusinessSize] = useState('Small')
+  const [hasRefrigeration, setHasRefrigeration] = useState(false)
+  const [initialBudgetBdt, setInitialBudgetBdt] = useState<string>('')
+  const [extraBranches, setExtraBranches] = useState<Array<{ name: string; district: string; area: string; zone_id: string }>>([])
 
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
@@ -96,8 +111,9 @@ export default function AuthPage() {
             ? 'লগইন সফল হয়েছে! ড্যাশবোর্ডে নিয়ে যাওয়া হচ্ছে...'
             : 'Login successful! Redirecting to ERP dashboard...'
         )
+        const targetRoute = getOnboardingRouteForUser(res.user)
         setTimeout(() => {
-          navigate('/', { replace: true })
+          navigate(targetRoute, { replace: true })
         }, 350)
       } else {
         setErrorMessage(
@@ -138,33 +154,79 @@ export default function AuthPage() {
       return
     }
 
+    let parsedBudget: number | undefined
+    if (shopkeeperType === 'new') {
+      const numeric = Number(initialBudgetBdt)
+      if (!initialBudgetBdt.trim() || !Number.isFinite(numeric) || numeric <= 0) {
+        setErrorMessage(
+          lang === 'bn'
+            ? 'নতুন দোকানের জন্য শূন্যের বেশি প্রাথমিক বিনিয়োগ বাজেট (৳) লিখুন।'
+            : 'Please enter a positive initial startup budget in BDT for a new shop.'
+        )
+        return
+      }
+      parsedBudget = numeric
+    }
+
     setIsSubmitting(true)
     try {
+      const cleanArea = primaryArea.trim() || 'Dhanmondi'
       const primaryBranch = {
-        name: shopName.trim() || `${primaryArea}, ${primaryDistrict}`,
+        name: shopName.trim() || `${cleanArea}, ${primaryDistrict}`,
+        country: 'Bangladesh',
         district: primaryDistrict,
-        area: primaryArea.trim() || 'প্রধান শাখা',
+        city: primaryDistrict === 'Dhaka' ? 'Dhaka' : primaryDistrict,
+        zone_id: selectedZoneId,
+        area: cleanArea,
+        area_type: selectedAreaType,
+        business_size: selectedBusinessSize,
+        has_refrigeration: hasRefrigeration,
       }
-      const validExtra = extraBranches.filter((b) => b.area.trim())
+      const validExtra = extraBranches
+        .filter((b) => b.area.trim())
+        .map((b) => ({
+          name: b.name || `${b.area.trim()}, ${b.district}`,
+          country: 'Bangladesh',
+          district: b.district,
+          city: b.district === 'Dhaka' ? 'Dhaka' : b.district,
+          zone_id: b.zone_id || selectedZoneId,
+          area: b.area.trim(),
+          area_type: selectedAreaType,
+          business_size: selectedBusinessSize,
+          has_refrigeration: hasRefrigeration,
+        }))
       const allBranches = [primaryBranch, ...validExtra]
 
       const res = await register({
         username: userId,
         password,
+        shopkeeper_type: shopkeeperType,
         fullName: fullName.trim() || undefined,
         shopName: primaryBranch.name,
+        country: 'Bangladesh',
         district: primaryDistrict,
-        area: primaryArea,
+        city: primaryDistrict === 'Dhaka' ? 'Dhaka' : primaryDistrict,
+        zone_id: selectedZoneId,
+        area: cleanArea,
+        area_type: selectedAreaType,
+        business_size: selectedBusinessSize,
+        has_refrigeration: hasRefrigeration,
+        initial_budget_bdt: parsedBudget,
         branches: allBranches,
       })
       if (res.success) {
         setSuccessMessage(
-          lang === 'bn'
-            ? 'অ্যাকাউন্ট ও শাখাসমূহ সফলভাবে নিবন্ধিত হয়েছে! ড্যাশবোর্ডে প্রবেশ করা হচ্ছে...'
-            : 'Account & store branches registered successfully! Redirecting...'
+          shopkeeperType === 'new'
+            ? (lang === 'bn'
+                ? 'অ্যাকাউন্ট তৈরি হয়েছে! স্মার্ট শপ স্টার্টার যাত্রায় নিয়ে যাওয়া হচ্ছে...'
+                : 'Account registered! Opening Smart Shop Starter onboarding...')
+            : (lang === 'bn'
+                ? 'অ্যাকাউন্ট তৈরি হয়েছে! বর্তমান স্টক অনবোর্ডিংয়ে নিয়ে যাওয়া হচ্ছে...'
+                : 'Account registered! Opening existing-shop onboarding...')
         )
+        const targetRoute = res.onboardingRoute || (shopkeeperType === 'new' ? '/onboarding/starter' : '/onboarding/existing')
         setTimeout(() => {
-          navigate('/', { replace: true })
+          navigate(targetRoute, { replace: true })
         }, 350)
       } else {
         setErrorMessage(res.error || 'Registration failed')
@@ -396,6 +458,58 @@ export default function AuthPage() {
             ) : (
               /* Register Form */
               <form onSubmit={handleRegister} className="space-y-3">
+                {/* Shopkeeper Type Selection Cards (Two-Journey Architecture) */}
+                <div>
+                  <label className="block text-xs font-bold text-brand-brown dark:text-brand-cream uppercase tracking-wider mb-1.5">
+                    {lang === 'bn' ? 'দোকানদারের ধরন নির্বাচন করুন' : 'Select Your Shopkeeper Journey'} <span className="text-red-500">*</span>
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShopkeeperType('existing')}
+                      className={cn(
+                        'p-3 rounded-2xl border-2 text-left transition-all',
+                        shopkeeperType === 'existing'
+                          ? 'border-brand-orange bg-amber-50/90 dark:bg-amber-950/40 ring-2 ring-brand-yellow/60'
+                          : 'border-border bg-background hover:border-amber-300'
+                      )}
+                    >
+                      <div className="flex items-center gap-2 font-extrabold text-xs text-brand-brown dark:text-brand-cream">
+                        <Store className="w-4 h-4 text-brand-orange shrink-0" />
+                        <span>{lang === 'bn' ? 'বিদ্যমান দোকানদার' : 'Existing Shopkeeper'}</span>
+                      </div>
+                      <p className="text-[11px] font-semibold text-text mt-1">
+                        আমার আগে থেকেই মুদি দোকান আছে
+                      </p>
+                      <p className="text-[10px] text-text-secondary mt-0.5">
+                        {lang === 'bn' ? 'বর্তমান স্টক ও বিক্রি সরাসরি যুক্ত করুন' : 'Bring your existing shop & stock'}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShopkeeperType('new')}
+                      className={cn(
+                        'p-3 rounded-2xl border-2 text-left transition-all',
+                        shopkeeperType === 'new'
+                          ? 'border-emerald-600 bg-emerald-50/90 dark:bg-emerald-950/40 ring-2 ring-emerald-400/50'
+                          : 'border-border bg-background hover:border-emerald-300'
+                      )}
+                    >
+                      <div className="flex items-center gap-2 font-extrabold text-xs text-brand-brown dark:text-brand-cream">
+                        <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{lang === 'bn' ? 'নতুন দোকানদার' : 'New Shopkeeper'}</span>
+                      </div>
+                      <p className="text-[11px] font-semibold text-text mt-1">
+                        আমি নতুন মুদি দোকান শুরু করছি
+                      </p>
+                      <p className="text-[10px] text-text-secondary mt-0.5">
+                        {lang === 'bn' ? 'স্মার্ট শপ স্টার্টার গাইড যাত্রা' : 'Smart Shop Starter journey'}
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-brand-brown dark:text-brand-cream uppercase tracking-wider mb-1">
                     {lang === 'bn' ? 'ইউজার আইডি' : 'User ID'} <span className="text-red-500">*</span>
@@ -444,17 +558,22 @@ export default function AuthPage() {
                   </div>
                 </div>
 
-                {/* Primary Branch Location: District then Area (User Request #2) */}
+                {/* Dhaka City Pilot Location & Market Profile (Geographic Zone kept separate from Area Type) */}
                 <div className="p-3 rounded-2xl bg-amber-50/80 dark:bg-black/40 border border-amber-200/80 dark:border-amber-900/60 space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-brand-orange">
-                    <MapPin className="w-4 h-4" />
-                    <span>{lang === 'bn' ? 'প্রধান দোকানের লোকেশন (প্রথমে জেলা, পরে এলাকা)' : 'Main Branch Location (District & Area)'}</span>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-xs font-bold text-brand-orange">
+                      <MapPin className="w-4 h-4" />
+                      <span>{lang === 'bn' ? 'দোকানের অবস্থান (বাংলাদেশ • ঢাকা পাইলট)' : 'Shop Location (Bangladesh • Dhaka Pilot)'}</span>
+                    </div>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/80 dark:bg-black/40 border border-border font-semibold text-text-secondary">
+                      Bangladesh
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] font-semibold text-brand-brown/70 dark:text-brand-cream/70 mb-1">
-                        {lang === 'bn' ? 'জেলা' : 'District'} <span className="text-red-500">*</span>
+                        {lang === 'bn' ? 'জেলা / শহর' : 'District / City'} <span className="text-red-500">*</span>
                       </label>
                       <select
                         value={primaryDistrict}
@@ -471,17 +590,107 @@ export default function AuthPage() {
 
                     <div>
                       <label className="block text-[11px] font-semibold text-text-secondary mb-1">
-                        {lang === 'bn' ? 'এলাকা / রোড নং' : 'Area / Road'} <span className="text-red-500">*</span>
+                        {lang === 'bn' ? 'ঢাকা জোন (৮টি পাইলট জোন)' : 'Dhaka Pilot Zone (8 Zones)'} <span className="text-red-500">*</span>
                       </label>
-                      <input
-                        type="text"
-                        value={primaryArea}
-                        onChange={(e) => setPrimaryArea(e.target.value)}
-                        placeholder={lang === 'bn' ? 'উদাঃ ৯/এ, ধানমন্ডি' : 'e.g. 9/A, Dhanmondi'}
-                        required
+                      <select
+                        value={selectedZoneId}
+                        onChange={(e) => setSelectedZoneId(e.target.value)}
                         className="w-full px-3 py-2 rounded-xl border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent focus:outline-none"
-                      />
+                      >
+                        {DHAKA_PILOT_ZONES.map((z) => (
+                          <option key={z.zone_id} value={z.zone_id}>
+                            {z.zone_id} — {lang === 'bn' ? z.zone_name_bn : z.zone_name} ({z.included_areas.join(', ')})
+                          </option>
+                        ))}
+                      </select>
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-text-secondary mb-1">
+                      {lang === 'bn' ? 'নির্দিষ্ট এলাকা / মহল্লা' : 'Specific Area / Neighbourhood'} <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={primaryArea}
+                      onChange={(e) => setPrimaryArea(e.target.value)}
+                      placeholder={lang === 'bn' ? 'উদাঃ ধানমন্ডি ৯/এ বা মিরপুর ১০' : 'e.g. Dhanmondi 9/A or Mirpur 10'}
+                      required
+                      className="w-full px-3 py-2 rounded-xl border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Orthogonal Market Profile: Area Type & Business Size */}
+                  <div className="pt-2 border-t border-amber-200/60 dark:border-amber-900/40 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-text-secondary mb-1 flex items-center gap-1">
+                        <Compass className="w-3 h-3 text-brand-orange" />
+                        <span>{lang === 'bn' ? 'এলাকার বাজারের ধরন (Area Type)' : 'Market Environment (Area Type)'}</span>
+                      </label>
+                      <select
+                        value={selectedAreaType}
+                        onChange={(e) => setSelectedAreaType(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent focus:outline-none"
+                      >
+                        {BENCHMARK_AREA_TYPES.map((a) => (
+                          <option key={a.value} value={a.value}>
+                            {lang === 'bn' ? `${a.labelBn} (${a.labelEn})` : a.labelEn}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-text-secondary mb-1">
+                        {lang === 'bn' ? 'দোকানের আকার (Business Size)' : 'Shop Scale (Business Size)'}
+                      </label>
+                      <select
+                        value={selectedBusinessSize}
+                        onChange={(e) => setSelectedBusinessSize(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent focus:outline-none"
+                      >
+                        {BUSINESS_SIZES.map((s) => (
+                          <option key={s.value} value={s.value}>
+                            {lang === 'bn' ? s.labelBn : s.labelEn}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Refrigeration & Conditional Initial Budget */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center pt-1">
+                    <label className="flex items-center gap-2 p-2.5 rounded-xl border border-border bg-white/70 dark:bg-black/30 cursor-pointer text-xs">
+                      <input
+                        type="checkbox"
+                        checked={hasRefrigeration}
+                        onChange={(e) => setHasRefrigeration(e.target.checked)}
+                        className="w-4 h-4 accent-brand-orange rounded"
+                      />
+                      <ThermometerSnowflake className="w-4 h-4 text-sky-600 shrink-0" />
+                      <span className="font-semibold text-text">
+                        {lang === 'bn' ? 'দোকানে ফ্রিজ/কুলার আছে' : 'Refrigeration Available'}
+                      </span>
+                    </label>
+
+                    {shopkeeperType === 'new' && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1 flex items-center gap-1">
+                          <Wallet className="w-3 h-3" />
+                          <span>{lang === 'bn' ? 'প্রাথমিক পুঁজি / বাজেট (৳)' : 'Initial Budget (BDT)'} <span className="text-red-500">*</span></span>
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="100"
+                          required={shopkeeperType === 'new'}
+                          value={initialBudgetBdt}
+                          onChange={(e) => setInitialBudgetBdt(e.target.value)}
+                          placeholder={lang === 'bn' ? 'উদাঃ ৫০,০০০' : 'e.g. 50000'}
+                          className="w-full px-3 py-2 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-white dark:bg-black/40 text-text text-xs font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Extra branches dynamically added during registration */}
@@ -501,7 +710,7 @@ export default function AuthPage() {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <select
                           value={b.district}
                           onChange={(e) => {
@@ -517,6 +726,21 @@ export default function AuthPage() {
                             </option>
                           ))}
                         </select>
+                        <select
+                          value={b.zone_id}
+                          onChange={(e) => {
+                            const updated = [...extraBranches]
+                            updated[idx].zone_id = e.target.value
+                            setExtraBranches(updated)
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent"
+                        >
+                          {DHAKA_PILOT_ZONES.map((z) => (
+                            <option key={z.zone_id} value={z.zone_id}>
+                              {z.zone_id} ({z.zone_name})
+                            </option>
+                          ))}
+                        </select>
                         <input
                           type="text"
                           value={b.area}
@@ -526,7 +750,7 @@ export default function AuthPage() {
                             updated[idx].name = `${e.target.value}, ${updated[idx].district}`
                             setExtraBranches(updated)
                           }}
-                          placeholder={lang === 'bn' ? 'উদাঃ মিরপুর-১০ শাখা' : 'e.g. Mirpur-10 Branch'}
+                          placeholder={lang === 'bn' ? 'উদাঃ মিরপুর-১০' : 'e.g. Mirpur 10'}
                           className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-input text-text text-xs focus:ring-2 focus:ring-accent"
                         />
                       </div>
@@ -538,7 +762,7 @@ export default function AuthPage() {
                     onClick={() =>
                       setExtraBranches([
                         ...extraBranches,
-                        { name: '', district: primaryDistrict, area: '' },
+                        { name: '', district: primaryDistrict, area: '', zone_id: selectedZoneId },
                       ])
                     }
                     className="w-full py-1.5 px-3 rounded-xl border border-dashed border-amber-400 dark:border-amber-700 text-brand-orange hover:bg-amber-100/60 dark:hover:bg-white/5 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"

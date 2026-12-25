@@ -600,7 +600,33 @@ export const api = {
   },
 
   authBranches: () => {
-    return request<{ success: boolean; branches: Array<{ outlet_id: string; outlet_name: string; outlet_type: string; district?: string; area?: string; role: string; is_primary: boolean }> }>('/api/auth/branches')
+    return request<{
+      success: boolean
+      branches: Array<{
+        outlet_id: string
+        outlet_name: string
+        outlet_type: string
+        country?: string
+        district?: string
+        city?: string
+        zone_id?: string
+        zone_name?: string
+        neighbourhood?: string
+        area?: string
+        area_type?: string
+        business_size?: string
+        has_refrigeration?: boolean
+        initial_budget_bdt?: number | null
+        role: string
+        is_primary: boolean
+      }>
+    }>('/api/auth/branches')
+  },
+
+  completeOnboarding: () => {
+    return request<any>('/api/auth/onboarding/complete', {
+      method: 'POST',
+    })
   },
 
   authProfile: () => {

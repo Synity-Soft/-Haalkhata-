@@ -37,7 +37,7 @@ from backend.security import load_env_if_present
 # Load environment variables from project-root .env if present
 load_env_if_present()
 
-from backend.database import engine, DEFAULT_DB_PATH
+from backend.database import engine, DEFAULT_DB_PATH, ensure_phase3_schema_columns
 from backend.routers import (
     health_router,
     shops_router,
@@ -74,6 +74,7 @@ async def lifespan(app: FastAPI):
     try:
         from backend.models import Base
         Base.metadata.create_all(bind=engine)
+        ensure_phase3_schema_columns(engine)
 
         with engine.connect() as conn:
             cnt = conn.execute(text("SELECT count(*) FROM outlets")).scalar()

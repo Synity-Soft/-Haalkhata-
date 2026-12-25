@@ -21,6 +21,8 @@ import Festivals from '@/pages/Festivals'
 import Settings  from '@/pages/Settings'
 import Credit    from '@/pages/Credit'
 import ShopNetwork from '@/pages/ShopNetwork'
+import OnboardingExisting from '@/pages/OnboardingExisting'
+import OnboardingStarter  from '@/pages/OnboardingStarter'
 
 import { api } from '@/lib/api'
 
@@ -149,6 +151,22 @@ export default function App() {
                       element={
                         <ErrorBoundary fallbackTitle="দোকান নেটওয়ার্ক পাতা লোড হতে সমস্যা হয়েছে">
                           <ShopNetwork />
+                        </ErrorBoundary>
+                      }
+                    />
+                    <Route
+                      path="onboarding/existing"
+                      element={
+                        <ErrorBoundary fallbackTitle="অনবোর্ডিং পাতা লোড হতে সমস্যা হয়েছে">
+                          <OnboardingExisting />
+                        </ErrorBoundary>
+                      }
+                    />
+                    <Route
+                      path="onboarding/starter"
+                      element={
+                        <ErrorBoundary fallbackTitle="স্মার্ট শপ স্টার্টার পাতা লোড হতে সমস্যা হয়েছে">
+                          <OnboardingStarter />
                         </ErrorBoundary>
                       }
                     />

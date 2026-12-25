@@ -40,7 +40,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend.main import app
 from backend.database import Base, get_db
-from backend.models import Outlet, Product, Supplier, OutletProduct, InventoryBatch, Sale, WastageRecord
+from backend.models import Outlet, Product, Supplier, OutletProduct, InventoryBatch, Sale, WastageRecord, User, UserOutlet
+from backend.security import create_access_token, hash_password, get_current_user, verify_outlet_access
+from backend.mapping import resolve_canonical_shop
 
 
 # -----------------------------------------------------------------------------
@@ -234,6 +236,22 @@ def setup_isolated_edge_case_db():
         )
         session.add_all([s1, s2])
 
+        # Authorized test user owning OUT_EDGE and OUT_EMPTY
+        edge_user = User(
+            id="usr_edge_test",
+            username="edge_owner",
+            password_hash=hash_password("edgepass123"),
+            full_name="Edge Owner",
+            shop_name="Edge Case Store",
+            role="owner",
+            created_at="2026-11-16T00:00:00Z",
+        )
+        session.add(edge_user)
+        session.add_all([
+            UserOutlet(id=1, user_id="usr_edge_test", outlet_id="OUT_EDGE", role="owner", is_primary=True, created_at="2026-11-16T00:00:00Z"),
+            UserOutlet(id=2, user_id="usr_edge_test", outlet_id="OUT_EMPTY", role="owner", is_primary=False, created_at="2026-11-16T00:00:00Z"),
+        ])
+
         session.commit()
 
     def override_get_db():
@@ -243,19 +261,23 @@ def setup_isolated_edge_case_db():
         finally:
             db.close()
 
-    return override_get_db
+    token = create_access_token({"sub": "usr_edge_test", "username": "edge_owner", "role": "owner"})
+    return override_get_db, {"Authorization": f"Bearer {token}"}
 
 
 def test_isolated_edge_cases():
     print("\n--- Part A: Isolated Temporary Database Edge-Case Tests ---")
-    override_dependency = setup_isolated_edge_case_db()
+    override_dependency, auth_headers = setup_isolated_edge_case_db()
     app.dependency_overrides[get_db] = override_dependency
 
     try:
         with TestClient(app) as client:
+            # 0. Verify unauthenticated requests are rejected with 401
+            assert client.get("/api/v1/dashboard/summary?outlet_id=OUT_EMPTY").status_code == 401
+
             # 1. Empty outlet dashboard summary
             print("[Edge 01/06] Testing Dashboard Summary on Empty Outlet (OUT_EMPTY)...")
-            r = client.get("/api/v1/dashboard/summary?outlet_id=OUT_EMPTY")
+            r = client.get("/api/v1/dashboard/summary?outlet_id=OUT_EMPTY", headers=auth_headers)
             assert r.status_code == 200, f"Expected 200, got {r.status_code}: {r.text}"
             data = r.json()
             assert data["distinct_stocked_products"] == 0
@@ -267,7 +289,7 @@ def test_isolated_edge_cases():
 
             # 2. Empty outlet inventory
             print("[Edge 02/06] Testing Outlet Inventory on Empty Outlet (OUT_EMPTY)...")
-            r = client.get("/api/v1/outlets/OUT_EMPTY/inventory")
+            r = client.get("/api/v1/outlets/OUT_EMPTY/inventory", headers=auth_headers)
             assert r.status_code == 200
             data = r.json()
             assert data["total_matching_products"] == 0
@@ -276,7 +298,7 @@ def test_isolated_edge_cases():
 
             # 3. Mixed unit inventory and zero-stock exclusion on OUT_EDGE
             print("[Edge 03/06] Testing Inventory Unit Isolation & Zero Stock Exclusion (OUT_EDGE)...")
-            r = client.get("/api/v1/outlets/OUT_EDGE/inventory")
+            r = client.get("/api/v1/outlets/OUT_EDGE/inventory", headers=auth_headers)
             assert r.status_code == 200
             items = r.json()["items"]
             # BAT_ZERO_STOCK was 0, but BAT_UP_5D had remaining=10 for P_KG
@@ -292,7 +314,7 @@ def test_isolated_edge_cases():
 
             # 4. Mixed unit dashboard available stock isolation
             print("[Edge 04/06] Testing Dashboard Incompatible Unit Isolation (OUT_EDGE)...")
-            r = client.get("/api/v1/dashboard/summary?outlet_id=OUT_EDGE&reference_date=2026-11-16")
+            r = client.get("/api/v1/dashboard/summary?outlet_id=OUT_EDGE&reference_date=2026-11-16", headers=auth_headers)
             assert r.status_code == 200
             data = r.json()
             # Must have separate keys: 'kg', 'litre', 'packet'
@@ -308,7 +330,7 @@ def test_isolated_edge_cases():
 
             # 5. Expiry batches separation (never sell expired products)
             print("[Edge 05/06] Testing Expiry Batches Clearance vs Quarantine Separation (OUT_EDGE)...")
-            r = client.get("/api/v1/expiry/batches?outlet_id=OUT_EDGE&reference_date=2026-11-16&days=30")
+            r = client.get("/api/v1/expiry/batches?outlet_id=OUT_EDGE&reference_date=2026-11-16&days=30", headers=auth_headers)
             assert r.status_code == 200
             data = r.json()
             assert len(data["upcoming_batches"]) == 3
@@ -324,7 +346,7 @@ def test_isolated_edge_cases():
             # 6. Sales trend gap filling on OUT_EDGE
             print("[Edge 06/06] Testing Sales Trend Continuous Gap Filling (OUT_EDGE)...")
             # Query 6 days from 2026-11-10 to 2026-11-15
-            r = client.get("/api/v1/reports/sales-trend?outlet_id=OUT_EDGE&days=6&end_date=2026-11-15")
+            r = client.get("/api/v1/reports/sales-trend?outlet_id=OUT_EDGE&days=6&end_date=2026-11-15", headers=auth_headers)
             assert r.status_code == 200
             data = r.json()
             assert data["days"] == 6
@@ -356,78 +378,98 @@ def test_isolated_edge_cases():
 # Part B: Integration Tests on Authoritative Database (bazarbondhu.db)
 # -----------------------------------------------------------------------------
 
+def _override_read_only_outlet_access():
+    """Test helper allowing read-only historical inspection on OUT003 without altering bazarbondhu.db."""
+    from fastapi import HTTPException
+    from backend.database import SessionLocal
+
+    def _verify(outlet_id: str):
+        clean_id = resolve_canonical_shop(outlet_id) or outlet_id.strip()
+        with SessionLocal() as db:
+            outlet = db.execute(select(Outlet).where(Outlet.outlet_id == clean_id)).scalar_one_or_none()
+            if not outlet:
+                raise HTTPException(status_code=404, detail=f"Outlet '{clean_id}' does not exist.")
+            return outlet
+
+    return _verify
+
+
 def test_authoritative_database_apis():
     print("\n--- Part B: Authoritative Database (bazarbondhu.db) Tests ---")
-    with TestClient(app) as client:
-        # 1. Dashboard summary on OUT003
-        print("\n[Auth 01/04] Testing GET /api/v1/dashboard/summary?outlet_id=OUT003...")
-        r = client.get("/api/v1/dashboard/summary?outlet_id=OUT003")
-        assert r.status_code == 200, f"Expected 200, got {r.status_code}: {r.text}"
-        data = r.json()
-        assert data["outlet_id"] == "OUT003"
-        assert data["outlet_name"] == "Bazar Grocery 003"
-        assert data["distinct_stocked_products"] == 91
-        assert data["total_registered_products"] == 117
-        assert data["low_stock_products_count"] == 26
-        assert data["sales_revenue_bdt"] > 1_000_000.0  # Approx 1.43M BDT
-        assert isinstance(data["available_inventory_by_unit"], dict)
-        print(f"      PASSED: OUT003 Dashboard returned {data['distinct_stocked_products']} stocked products, {data['low_stock_products_count']} low stock, ৳{data['sales_revenue_bdt']:,.2f} revenue.")
+    app.dependency_overrides[verify_outlet_access] = _override_read_only_outlet_access()
+    try:
+        with TestClient(app) as client:
+            # 1. Dashboard summary on OUT003 (historical reference_date=2026-11-16)
+            print("\n[Auth 01/04] Testing GET /api/v1/dashboard/summary?outlet_id=OUT003&reference_date=2026-11-16...")
+            r = client.get("/api/v1/dashboard/summary?outlet_id=OUT003&reference_date=2026-11-16")
+            assert r.status_code == 200, f"Expected 200, got {r.status_code}: {r.text}"
+            data = r.json()
+            assert data["outlet_id"] == "OUT003"
+            assert data["outlet_name"] == "Bazar Grocery 003"
+            assert data["distinct_stocked_products"] == 91
+            assert data["total_registered_products"] == 117
+            assert data["low_stock_products_count"] == 26
+            assert data["sales_revenue_bdt"] > 1_000_000.0  # Approx 1.43M BDT
+            assert isinstance(data["available_inventory_by_unit"], dict)
+            print(f"      PASSED: OUT003 Dashboard returned {data['distinct_stocked_products']} stocked products, {data['low_stock_products_count']} low stock, ৳{data['sales_revenue_bdt']:,.2f} revenue.")
 
-        # Test with mapped mock ID (shop-garment-01 -> OUT003)
-        r_mock = client.get("/api/v1/dashboard/summary?outlet_id=shop-garment-01")
-        assert r_mock.status_code == 200
-        assert r_mock.json()["outlet_id"] == "OUT003"
-        print("      PASSED: Mock ID 'shop-garment-01' resolved to OUT003 correctly.")
+            # Test with mapped mock ID (shop-garment-01 -> OUT003)
+            r_mock = client.get("/api/v1/dashboard/summary?outlet_id=shop-garment-01&reference_date=2026-11-16")
+            assert r_mock.status_code == 200
+            assert r_mock.json()["outlet_id"] == "OUT003"
+            print("      PASSED: Mock ID 'shop-garment-01' resolved to OUT003 correctly.")
 
-        # 2. Outlet inventory on OUT003
-        print("\n[Auth 02/04] Testing GET /api/v1/outlets/OUT003/inventory...")
-        r_inv = client.get("/api/v1/outlets/OUT003/inventory?limit=10&offset=0")
-        assert r_inv.status_code == 200
-        data_inv = r_inv.json()
-        assert data_inv["total_matching_products"] == 91
-        assert len(data_inv["items"]) == 10
-        first_item = data_inv["items"][0]
-        assert first_item["product_id"] == "PRD004"
-        assert first_item["product_name"] == "Masoor dal"
-        assert first_item["unit"] == "kg"
-        assert first_item["available_quantity"] == 350.0
-        assert first_item["selling_price_bdt"] is not None
+            # 2. Outlet inventory on OUT003
+            print("\n[Auth 02/04] Testing GET /api/v1/outlets/OUT003/inventory...")
+            r_inv = client.get("/api/v1/outlets/OUT003/inventory?limit=10&offset=0")
+            assert r_inv.status_code == 200
+            data_inv = r_inv.json()
+            assert data_inv["total_matching_products"] == 91
+            assert len(data_inv["items"]) == 10
+            first_item = data_inv["items"][0]
+            assert first_item["product_id"] == "PRD004"
+            assert first_item["product_name"] == "Masoor dal"
+            assert first_item["unit"] == "kg"
+            assert first_item["available_quantity"] == 350.0
+            assert first_item["selling_price_bdt"] is not None
 
-        # Category filter test
-        r_cat = client.get("/api/v1/outlets/OUT003/inventory?category=Lentils and pulses")
-        assert r_cat.status_code == 200
-        cat_items = r_cat.json()["items"]
-        assert len(cat_items) > 0
-        assert all(it["category"] == "Lentils and pulses" for it in cat_items)
-        print(f"      PASSED: Inventory returned 91 products. Pagination and category filter ('Lentils and pulses') verified.")
+            # Category filter test
+            r_cat = client.get("/api/v1/outlets/OUT003/inventory?category=Lentils and pulses")
+            assert r_cat.status_code == 200
+            cat_items = r_cat.json()["items"]
+            assert len(cat_items) > 0
+            assert all(it["category"] == "Lentils and pulses" for it in cat_items)
+            print(f"      PASSED: Inventory returned 91 products. Pagination and category filter ('Lentils and pulses') verified.")
 
-        # 3. Expiry batches on OUT003
-        print("\n[Auth 03/04] Testing GET /api/v1/expiry/batches?outlet_id=OUT003&days=30...")
-        r_exp = client.get("/api/v1/expiry/batches?outlet_id=OUT003&days=30")
-        assert r_exp.status_code == 200
-        data_exp = r_exp.json()
-        assert data_exp["summary"]["upcoming_batches_count"] == 15
-        assert data_exp["summary"]["upcoming_cost_exposure_bdt"] > 0.0
-        assert data_exp["summary"]["expired_batches_count"] == 441
-        assert len(data_exp["upcoming_batches"]) == 15
+            # 3. Expiry batches on OUT003
+            print("\n[Auth 03/04] Testing GET /api/v1/expiry/batches?outlet_id=OUT003&reference_date=2026-11-16&days=30...")
+            r_exp = client.get("/api/v1/expiry/batches?outlet_id=OUT003&reference_date=2026-11-16&days=30")
+            assert r_exp.status_code == 200
+            data_exp = r_exp.json()
+            assert data_exp["summary"]["upcoming_batches_count"] == 15
+            assert data_exp["summary"]["upcoming_cost_exposure_bdt"] > 0.0
+            assert data_exp["summary"]["expired_batches_count"] == 441
+            assert len(data_exp["upcoming_batches"]) == 15
 
-        # Status filter upcoming
-        r_up = client.get("/api/v1/expiry/batches?outlet_id=OUT003&status_filter=upcoming")
-        assert r_up.status_code == 200
-        assert len(r_up.json()["upcoming_batches"]) == 15
-        assert len(r_up.json()["expired_batches"]) == 0
-        print(f"      PASSED: Expiry reported 15 upcoming batches (৳{data_exp['summary']['upcoming_cost_exposure_bdt']:,.2f} exposure) and 441 expired batches.")
+            # Status filter upcoming
+            r_up = client.get("/api/v1/expiry/batches?outlet_id=OUT003&reference_date=2026-11-16&status_filter=upcoming")
+            assert r_up.status_code == 200
+            assert len(r_up.json()["upcoming_batches"]) == 15
+            assert len(r_up.json()["expired_batches"]) == 0
+            print(f"      PASSED: Expiry reported 15 upcoming batches (৳{data_exp['summary']['upcoming_cost_exposure_bdt']:,.2f} exposure) and 441 expired batches.")
 
-        # 4. Sales trend on OUT003
-        print("\n[Auth 04/04] Testing GET /api/v1/reports/sales-trend?outlet_id=OUT003&days=30...")
-        r_trend = client.get("/api/v1/reports/sales-trend?outlet_id=OUT003&days=30")
-        assert r_trend.status_code == 200
-        data_trend = r_trend.json()
-        assert data_trend["days"] == 30
-        assert len(data_trend["trend"]) == 30
-        assert data_trend["total_revenue_bdt"] > 1_000_000.0
-        assert data_trend["average_daily_revenue_bdt"] == round(data_trend["total_revenue_bdt"] / 30, 2)
-        print(f"      PASSED: 30-day sales trend returned 30 continuous daily points with ৳{data_trend['total_revenue_bdt']:,.2f} total revenue.")
+            # 4. Sales trend on OUT003
+            print("\n[Auth 04/04] Testing GET /api/v1/reports/sales-trend?outlet_id=OUT003&end_date=2026-11-15&days=30...")
+            r_trend = client.get("/api/v1/reports/sales-trend?outlet_id=OUT003&end_date=2026-11-15&days=30")
+            assert r_trend.status_code == 200
+            data_trend = r_trend.json()
+            assert data_trend["days"] == 30
+            assert len(data_trend["trend"]) == 30
+            assert data_trend["total_revenue_bdt"] > 1_000_000.0
+            assert data_trend["average_daily_revenue_bdt"] == round(data_trend["total_revenue_bdt"] / 30, 2)
+            print(f"      PASSED: 30-day sales trend returned 30 continuous daily points with ৳{data_trend['total_revenue_bdt']:,.2f} total revenue.")
+    finally:
+        app.dependency_overrides.pop(verify_outlet_access, None)
 
 
 # -----------------------------------------------------------------------------
@@ -436,39 +478,43 @@ def test_authoritative_database_apis():
 
 def test_validation_and_error_handling():
     print("\n--- Part C: Validation & HTTP Error Contract Tests ---")
-    with TestClient(app) as client:
-        # 1. Unknown outlet ID -> 404
-        endpoints = [
-            "/api/v1/dashboard/summary?outlet_id=OUT999",
-            "/api/v1/outlets/OUT999/inventory",
-            "/api/v1/expiry/batches?outlet_id=OUT999",
-            "/api/v1/reports/sales-trend?outlet_id=OUT999",
-        ]
-        for ep in endpoints:
-            r = client.get(ep)
-            assert r.status_code == 404, f"Expected 404 for {ep}, got {r.status_code}"
-            assert r.json()["error_type"] == "NOT_FOUND"
-        print("      PASSED: Unknown outlet ID rejected with HTTP 404 across all 4 endpoints.")
+    app.dependency_overrides[verify_outlet_access] = _override_read_only_outlet_access()
+    try:
+        with TestClient(app) as client:
+            # 1. Unknown outlet ID -> 404
+            endpoints = [
+                "/api/v1/dashboard/summary?outlet_id=OUT999",
+                "/api/v1/outlets/OUT999/inventory",
+                "/api/v1/expiry/batches?outlet_id=OUT999",
+                "/api/v1/reports/sales-trend?outlet_id=OUT999",
+            ]
+            for ep in endpoints:
+                r = client.get(ep)
+                assert r.status_code == 404, f"Expected 404 for {ep}, got {r.status_code}"
+                assert r.json()["error_type"] == "NOT_FOUND"
+            print("      PASSED: Unknown outlet ID rejected with HTTP 404 across all 4 endpoints.")
 
-        # 2. Invalid date formats -> 400
-        r_bad_ref = client.get("/api/v1/dashboard/summary?outlet_id=OUT003&reference_date=2026/11/16")
-        assert r_bad_ref.status_code == 400
-        assert r_bad_ref.json()["error_type"] == "INVALID_REQUEST"
+            # 2. Invalid date formats -> 400
+            r_bad_ref = client.get("/api/v1/dashboard/summary?outlet_id=OUT003&reference_date=2026/11/16")
+            assert r_bad_ref.status_code == 400
+            assert r_bad_ref.json()["error_type"] == "INVALID_REQUEST"
 
-        r_bad_end = client.get("/api/v1/reports/sales-trend?outlet_id=OUT003&end_date=bad-date")
-        assert r_bad_end.status_code == 400
-        assert r_bad_end.json()["error_type"] == "INVALID_REQUEST"
-        print("      PASSED: Malformed date parameters rejected with HTTP 400.")
+            r_bad_end = client.get("/api/v1/reports/sales-trend?outlet_id=OUT003&end_date=bad-date")
+            assert r_bad_end.status_code == 400
+            assert r_bad_end.json()["error_type"] == "INVALID_REQUEST"
+            print("      PASSED: Malformed date parameters rejected with HTTP 400.")
 
-        # 3. Invalid status filter -> 400
-        r_bad_stat = client.get("/api/v1/expiry/batches?outlet_id=OUT003&status_filter=invalid_status")
-        assert r_bad_stat.status_code == 400
-        print("      PASSED: Invalid status_filter rejected with HTTP 400.")
+            # 3. Invalid status filter -> 400
+            r_bad_stat = client.get("/api/v1/expiry/batches?outlet_id=OUT003&status_filter=invalid_status")
+            assert r_bad_stat.status_code == 400
+            print("      PASSED: Invalid status_filter rejected with HTTP 400.")
 
-        # 4. Out-of-bounds pagination -> 422
-        r_bad_p = client.get("/api/v1/outlets/OUT003/inventory?limit=0")
-        assert r_bad_p.status_code == 422
-        print("      PASSED: Out-of-bounds limit rejected with HTTP 422.")
+            # 4. Out-of-bounds pagination -> 422
+            r_bad_p = client.get("/api/v1/outlets/OUT003/inventory?limit=0")
+            assert r_bad_p.status_code == 422
+            print("      PASSED: Out-of-bounds limit rejected with HTTP 422.")
+    finally:
+        app.dependency_overrides.pop(verify_outlet_access, None)
 
 
 def run_all_tests():

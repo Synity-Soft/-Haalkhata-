@@ -1,9 +1,10 @@
-import { useState, useRef } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { Drawer } from 'vaul'
-import { ShoppingBag, Plus, Minus, Check, X, Sparkles } from 'lucide-react'
+import { ShoppingBag, Plus, Minus, Check, X, Sparkles, Search, AlertCircle } from 'lucide-react'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useProducts, useBatches } from '@/db/hooks'
 import { db } from '@/db/schema'
+import { api, getAuditedOutletId, type OutletInventoryItem } from '@/lib/api'
 import { ProductIcon } from '@/components/ui'
 import { CoinDrop, notifySave, triggerHaptic } from '@/components/motion'
 import { toBengaliDigits, formatBengaliCurrency } from '@/lib/bn'
@@ -20,66 +21,133 @@ interface CartItem {
   category: string
   price: number
   quantity: number
+  maxStock: number
+}
+
+interface DisplayProduct {
+  id: string
+  name: string
+  category: string
+  sellingPrice: number
+  availableStock: number
+  unit: string
 }
 
 export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
   const { currentShop } = useShopContext()
-  const products = useProducts(currentShop?.id || '') || []
-  const batches = useBatches(currentShop?.id || '') || []
+  const localProducts = useProducts(currentShop?.id || '') || []
+  const localBatches = useBatches(currentShop?.id || '') || []
+  const auditedOutletId = currentShop?.id ? getAuditedOutletId(currentShop.id) : null
+  const isBackendAuth = Boolean(auditedOutletId && api.getAuthToken())
 
+  const [backendProducts, setBackendProducts] = useState<OutletInventoryItem[]>([])
+  const [loadingInventory, setLoadingInventory] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'bKash' | 'Card'>('Cash')
   const [cart, setCart] = useState<Record<string, CartItem>>({})
   const [tappedProductId, setTappedProductId] = useState<string | null>(null)
   const [showCoinDrop, setShowCoinDrop] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
 
-  // Long press timer ref
-  const pressTimerRef = useRef<number | null>(null)
+  const loadBackendInventory = useCallback(async () => {
+    if (!auditedOutletId || !api.getAuthToken()) return
+    setLoadingInventory(true)
+    try {
+      const res = await api.outletInventory(auditedOutletId, { limit: 200 })
+      setBackendProducts(res.items || [])
+    } catch (err: any) {
+      console.warn('Could not load backend inventory for QuickSaleModal:', err)
+    } finally {
+      setLoadingInventory(false)
+    }
+  }, [auditedOutletId])
 
-  const handleProductTap = (p: any) => {
-    triggerHaptic()
+  useEffect(() => {
+    if (isOpen && isBackendAuth) {
+      loadBackendInventory()
+    }
+  }, [isOpen, isBackendAuth, loadBackendInventory])
 
-    // Tilt animation trigger
-    setTappedProductId(p.id)
-    setTimeout(() => setTappedProductId(null), 300)
+  useEffect(() => {
+    const onUpdated = () => {
+      if (isBackendAuth) loadBackendInventory()
+    }
+    window.addEventListener('haalkhata:data-updated', onUpdated)
+    return () => window.removeEventListener('haalkhata:data-updated', onUpdated)
+  }, [isBackendAuth, loadBackendInventory])
 
-    setCart((prev) => {
-      const existing = prev[p.id]
-      const qty = existing ? existing.quantity + 1 : 1
-      return {
-        ...prev,
-        [p.id]: {
-          productId: p.id,
+  const displayProducts: DisplayProduct[] = isBackendAuth
+    ? backendProducts.map((item) => ({
+        id: item.product_id,
+        name: item.product_name_bn || item.product_name,
+        category: item.category,
+        sellingPrice: item.selling_price_bdt ?? 0,
+        availableStock: item.available_quantity,
+        unit: item.unit,
+      }))
+    : localProducts.map((p) => {
+        const stock = localBatches
+          .filter((b) => b.productId === p.id && !b.deleted)
+          .reduce((sum, b) => sum + (b.quantity ?? (b as any).currentQuantity ?? 0), 0)
+        return {
+          id: p.id,
           name: p.name,
           category: p.category,
-          price: p.sellingPrice || 100,
-          quantity: qty,
-        },
-      }
-    })
+          sellingPrice: p.sellingPrice || 100,
+          availableStock: stock,
+          unit: p.unit || 'পিস',
+        }
+      })
+
+  const filteredProducts = displayProducts.filter((p) => {
+    if (!searchQuery.trim()) return true
+    const q = searchQuery.toLowerCase()
+    return p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)
+  })
+
+  const resetIdempotencyKey = () => {
+    setIdempotencyKey(`TXN-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
   }
 
-  const handleProductLongPress = (p: any) => {
+  const handleProductTap = (p: DisplayProduct) => {
     triggerHaptic()
-    const input = window.prompt(`${p.name} - বিক্রির পরিমাণ লিখুন:`, '1')
-    if (input) {
-      const num = parseInt(input, 10)
-      if (!isNaN(num) && num > 0) {
-        setCart((prev) => ({
-          ...prev,
-          [p.id]: {
-            productId: p.id,
-            name: p.name,
-            category: p.category,
-            price: p.sellingPrice || 100,
-            quantity: num,
-          },
-        }))
-      }
+    setErrorMsg(null)
+
+    if (p.availableStock <= 0) {
+      setErrorMsg(`${p.name} এর পর্যাপ্ত স্টক নেই (০ ${p.unit})`)
+      return
     }
+
+    const existing = cart[p.id]
+    const nextQty = existing ? existing.quantity + 1 : 1
+    if (nextQty > p.availableStock) {
+      setErrorMsg(`${p.name} এর সর্বোচ্চ মজুদ ${toBengaliDigits(p.availableStock)} ${p.unit}`)
+      return
+    }
+
+    setTappedProductId(p.id)
+    setTimeout(() => setTappedProductId(null), 300)
+    resetIdempotencyKey()
+
+    setCart((prev) => ({
+      ...prev,
+      [p.id]: {
+        productId: p.id,
+        name: p.name,
+        category: p.category,
+        price: p.sellingPrice || 100,
+        quantity: nextQty,
+        maxStock: p.availableStock,
+      },
+    }))
   }
 
   const updateQuantity = (productId: string, delta: number) => {
     triggerHaptic()
+    setErrorMsg(null)
+    resetIdempotencyKey()
     setCart((prev) => {
       const existing = prev[productId]
       if (!existing) return prev
@@ -88,6 +156,10 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
         const copy = { ...prev }
         delete copy[productId]
         return copy
+      }
+      if (newQty > existing.maxStock) {
+        setErrorMsg(`${existing.name} এর সর্বোচ্চ মজুদ ${toBengaliDigits(existing.maxStock)} একক`)
+        return prev
       }
       return {
         ...prev,
@@ -101,48 +173,65 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
   const totalUnits = cartList.reduce((sum, item) => sum + item.quantity, 0)
 
   const handleCompleteSale = async () => {
-    if (cartList.length === 0) return
+    if (cartList.length === 0 || isSubmitting) return
 
+    setErrorMsg(null)
     setIsSubmitting(true)
     try {
-      const now = new Date().toISOString()
+      if (isBackendAuth && auditedOutletId) {
+        const response = await api.createSale(auditedOutletId, {
+          items: cartList.map((item) => ({
+            product_id: item.productId,
+            quantity: item.quantity,
+            unit_selling_price_bdt: item.price,
+          })),
+          payment_method: paymentMethod,
+          client_transaction_id: idempotencyKey,
+        })
 
-      // Record each item sale in db.sales
-      for (const item of cartList) {
-        const matchingBatch = batches.find((b) => b.productId === item.productId && (b.quantity || (b as any).currentQuantity || 0) > 0)
+        setShowCoinDrop(true)
+        notifySave(`বিক্রি সেভ হয়েছে (${formatBengaliCurrency(response.total_amount_bdt)}) ✓`)
+        window.dispatchEvent(new Event('haalkhata:data-updated'))
+        await loadBackendInventory()
+      } else {
+        const now = new Date().toISOString()
 
-        await db.sales.add({
-          id: `sale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          shopId: currentShop?.id || 'shop-student-01',
-          productId: item.productId,
-          batchId: matchingBatch?.id || 'batch-default',
-          quantity: item.quantity,
-          pricePerUnit: item.price,
-          unitPrice: item.price,
-          totalAmount: item.price * item.quantity,
-          totalPrice: item.price * item.quantity,
-          soldAt: now,
-          updatedAt: now,
-          deleted: 0,
-        } as any)
+        for (const item of cartList) {
+          const matchingBatch = localBatches.find(
+            (b) => b.productId === item.productId && (b.quantity ?? (b as any).currentQuantity ?? 0) > 0
+          )
 
-        // Decrement batch quantity if available
-        if (matchingBatch) {
-          const curQty = matchingBatch.quantity ?? (matchingBatch as any).currentQuantity ?? 0
-          const newQty = Math.max(curQty - item.quantity, 0)
-          await db.batches.update(matchingBatch.id, {
-            quantity: newQty,
+          await db.sales.add({
+            id: `sale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            shopId: currentShop?.id || 'shop-student-01',
+            productId: item.productId,
+            batchId: matchingBatch?.id || 'batch-default',
+            quantity: item.quantity,
+            pricePerUnit: item.price,
+            unitPrice: item.price,
+            totalAmount: item.price * item.quantity,
+            totalPrice: item.price * item.quantity,
+            soldAt: now,
             updatedAt: now,
-          })
+            deleted: 0,
+          } as any)
+
+          if (matchingBatch) {
+            const curQty = matchingBatch.quantity ?? (matchingBatch as any).currentQuantity ?? 0
+            const newQty = Math.max(curQty - item.quantity, 0)
+            await db.batches.update(matchingBatch.id, {
+              quantity: newQty,
+              updatedAt: now,
+            })
+          }
         }
+
+        setShowCoinDrop(true)
+        notifySave(`বিক্রি সেভ হয়েছে (${formatBengaliCurrency(totalAmount)}) ✓`)
       }
 
-      // Show Coin Drop animation & sound/vibration
-      setShowCoinDrop(true)
-      notifySave(`বিক্রি সেভ হয়েছে (${formatBengaliCurrency(totalAmount)}) ✓`)
-
-      // Reset
       setCart({})
+      resetIdempotencyKey()
       setTimeout(() => {
         setIsSubmitting(false)
         setShowCoinDrop(false)
@@ -150,6 +239,7 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
       }, 700)
     } catch (err: any) {
       console.error('Failed to complete quick sale:', err)
+      setErrorMsg(err?.detail || err?.message || 'বিক্রি সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।')
       setIsSubmitting(false)
     }
   }
@@ -183,15 +273,50 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
 
       {/* Main Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* Search & Payment Method */}
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-text-secondary absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="পণ্য খুঁজুন (নাম বা কোড)..."
+              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-border bg-background focus:outline-none focus:ring-2 focus:ring-accent"
+            />
+          </div>
+          {isBackendAuth && (
+            <select
+              value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value as 'Cash' | 'bKash' | 'Card')}
+              className="px-3 py-2 text-xs font-semibold rounded-xl border border-border bg-background focus:outline-none focus:ring-2 focus:ring-accent"
+            >
+              <option value="Cash">নগদ (Cash)</option>
+              <option value="bKash">বিকাশ (bKash)</option>
+              <option value="Card">কার্ড (Card)</option>
+            </select>
+          )}
+        </div>
+
+        {errorMsg && (
+          <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         {/* Product Grid */}
         <div>
-          <div className="text-xs font-bold text-accent uppercase tracking-wider mb-2 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>জনপ্রিয় পণ্য তালিকা</span>
+          <div className="text-xs font-bold text-accent uppercase tracking-wider mb-2 flex items-center justify-between gap-1.5">
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{isBackendAuth ? 'দোকানের লাইভ পণ্য তালিকা' : 'জনপ্রিয় পণ্য তালিকা'}</span>
+            </span>
+            {loadingInventory && <span className="text-[11px] text-text-secondary font-normal">লোড হচ্ছে...</span>}
           </div>
 
           <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-            {products.slice(0, 12).map((p) => {
+            {filteredProducts.slice(0, 16).map((p) => {
               const inCart = cart[p.id]
               const isTilted = tappedProductId === p.id
 
@@ -202,6 +327,7 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
                   className={cn(
                     'p-3 rounded-2xl border flex flex-col items-center text-center justify-between cursor-pointer select-none transition-all',
                     'hover:shadow-card active:scale-95 bg-elevated text-text',
+                    p.availableStock <= 0 ? 'opacity-50' : '',
                     inCart
                       ? 'border-accent bg-accent/15 ring-2 ring-accent/50'
                       : 'border-border hover:border-accent'
@@ -225,10 +351,18 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
                   <span className="text-[11px] font-semibold text-accent mt-0.5">
                     {formatBengaliCurrency(p.sellingPrice || 100)}
                   </span>
+                  <span className="text-[10px] text-text-secondary mt-0.5">
+                    মজুদ: {toBengaliDigits(p.availableStock)} {p.unit}
+                  </span>
                 </div>
               )
             })}
           </div>
+          {filteredProducts.length === 0 && !loadingInventory && (
+            <div className="text-center py-6 text-xs text-text-secondary">
+              বিক্রির জন্য কোনো পণ্য পাওয়া যায়নি।
+            </div>
+          )}
         </div>
 
         {/* Current Cart Drawer */}

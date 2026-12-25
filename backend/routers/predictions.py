@@ -146,17 +146,15 @@ async def predict_demand(
             detail=f"Invalid forecast_date format '{req.forecast_date}'. Expected YYYY-MM-DD."
         )
 
-    service: Optional[PredictionService] = getattr(request.app.state, "prediction_service", None)
+    service: PredictionService = get_prediction_service_or_503(request)
 
     # Use live SQLite forecasting for current dates (> 2026-11-15) or outlets not in static CSVs (e.g. OUT-DEMO-*)
-    in_csv_catalog = (
-        service is not None
-        and getattr(request.app.state, "ml_ready", False)
-        and (clean_outlet, clean_product) in service.feature_builder.pair_to_idx
-        and req.forecast_date.strip() in service.feature_builder.d_to_idx
+    use_live_sqlite = (
+        origin_d > date(2026, 11, 15)
+        or clean_outlet not in service.feature_builder.known_outlets
     )
 
-    if not in_csv_catalog:
+    if use_live_sqlite:
         live_res = generate_outlet_forecasts(
             db=db,
             outlet=outlet,

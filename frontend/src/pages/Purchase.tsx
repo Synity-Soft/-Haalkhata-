@@ -1,5 +1,5 @@
 // Area-Based Smart Purchase Suggestions & Haalkhata Distributor Connector with Price Comparison
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import {
   ShoppingCart,
   CheckCircle,
@@ -27,7 +27,8 @@ import { useLang } from '@/i18n'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useProducts, useBatches, useSales } from '@/db/hooks'
 import { calcPurchaseSuggestion } from '@/engines/purchase'
-import { Card, Button, Badge, Modal, EmptyState, ProductIcon } from '@/components/ui'
+import { api, getAuditedOutletId, type ReorderRecommendationItem } from '@/lib/api'
+import { Card, Button, Badge, Modal, EmptyState, DemoBadge, ProductIcon } from '@/components/ui'
 import { getProductName } from '@/lib/utils'
 import { TruckRoad, Stagger, showSaveToast } from '@/components/motion'
 import {
@@ -72,9 +73,92 @@ export default function Purchase() {
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false)
 
   const areaType = currentShop?.areaType || 'student'
+  const outletId = getAuditedOutletId(shopId)
+  const isBackendAuth = Boolean(outletId && api.getAuthToken())
 
-  // Calculate suggestions
-  const suggestions = useMemo<PurchaseSuggestion[]>(() => {
+  const [backendRecs, setBackendRecs] = useState<ReorderRecommendationItem[] | null>(null)
+  const [recsLoading, setRecsLoading] = useState(false)
+  const [recsError, setRecsError] = useState<string | null>(null)
+  const [forecastOriginDate, setForecastOriginDate] = useState<string | null>(null)
+
+  const fetchReorderRecommendations = useCallback(async () => {
+    if (!outletId || !api.getAuthToken()) {
+      setBackendRecs(null)
+      setRecsLoading(false)
+      setRecsError(null)
+      return
+    }
+    setRecsLoading(true)
+    setRecsError(null)
+    try {
+      const res = await api.reorderRecommendations(outletId, {
+        planning_days: planningPeriod,
+        safety_stock_days: 3,
+      })
+      setBackendRecs(res.items || [])
+      setForecastOriginDate(res.forecast_origin_date || null)
+    } catch (err: any) {
+      console.warn('Backend reorder recommendations failed, falling back to local engine:', err)
+      setRecsError(err?.detail || err?.message || 'Backend unreachable')
+      setBackendRecs(null)
+    } finally {
+      setRecsLoading(false)
+    }
+  }, [outletId, planningPeriod])
+
+  useEffect(() => {
+    fetchReorderRecommendations()
+  }, [fetchReorderRecommendations])
+
+  useEffect(() => {
+    const onUpdated = () => fetchReorderRecommendations()
+    window.addEventListener('haalkhata:data-updated', onUpdated)
+    return () => window.removeEventListener('haalkhata:data-updated', onUpdated)
+  }, [fetchReorderRecommendations])
+
+  const dataSource: 'backend' | 'local' | 'loading' | 'error' = recsLoading
+    ? 'loading'
+    : recsError
+    ? 'error'
+    : backendRecs
+    ? 'backend'
+    : 'local'
+
+  type EnhancedPurchaseSuggestion = PurchaseSuggestion & {
+    forecastMethod?: string
+    forecastLabel?: string
+    recommendationMethod?: string
+    forecast7d?: number
+    forecast30d?: number
+    urgency?: string
+    unit?: string
+  }
+
+  // Calculate suggestions from backend forecasting & reorder engine when authenticated, else local Dexie engine
+  const suggestions = useMemo<EnhancedPurchaseSuggestion[]>(() => {
+    if (backendRecs && isBackendAuth) {
+      return backendRecs.map((rec) => ({
+        productId: rec.product_id,
+        productName: rec.product_name,
+        productNameBn: rec.product_name_bn || rec.product_name,
+        category: rec.category as ProductCategory,
+        currentStock: rec.current_stock,
+        avgDailySales: Number((rec.expected_demand / Math.max(rec.planning_days, 1)).toFixed(2)),
+        expectedDemand: rec.expected_demand,
+        areaMultiplier: 1.0,
+        safetyStock: rec.safety_stock,
+        suggestedOrder: rec.suggested_reorder_qty,
+        explanation: rec.reason,
+        forecastMethod: rec.forecast_method,
+        forecastLabel: rec.forecast_label,
+        recommendationMethod: rec.recommendation_method,
+        forecast7d: rec.forecast_7d,
+        forecast30d: rec.forecast_30d,
+        urgency: rec.urgency,
+        unit: rec.unit,
+      }))
+    }
+
     if (!products.length) return []
 
     return products
@@ -83,7 +167,7 @@ export default function Purchase() {
         const currentStock = pBatches.reduce((acc, b) => acc + b.quantity, 0)
         const pSales = sales.filter((s) => s.productId === p.id && !s.deleted)
 
-        return calcPurchaseSuggestion({
+        const base = calcPurchaseSuggestion({
           product: p,
           currentStock,
           recentSales: pSales,
@@ -91,9 +175,15 @@ export default function Purchase() {
           planningDays: planningPeriod,
           safetyStockDays: 2,
         })
+        return {
+          ...base,
+          forecastMethod: 'local_heuristic',
+          forecastLabel: 'Local Heuristic (Demo Offline)',
+          recommendationMethod: 'business_rule',
+        }
       })
       .sort((a, b) => b.suggestedOrder - a.suggestedOrder)
-  }, [products, batches, sales, areaType, planningPeriod])
+  }, [backendRecs, isBackendAuth, products, batches, sales, areaType, planningPeriod])
 
   // Filtered by category and reorder switch
   const filteredSuggestions = useMemo(() => {
@@ -183,12 +273,18 @@ export default function Purchase() {
       {/* Main Title */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-xl sm:text-2xl font-bold text-brand-brown dark:text-brand-cream">
               {lang === 'bn'
                 ? '🚚 হালখাতা ক্রয়ের পূর্বাভাস ও ডিস্ট্রিবিউটর কানেক্টর'
                 : '🚚 Purchase Forecast & Distributor Connector'}
             </h1>
+            <DemoBadge
+              source={dataSource}
+              outletId={outletId}
+              error={recsError}
+              onRetry={fetchReorderRecommendations}
+            />
           </div>
           <p className="text-sm text-brand-brown/70 dark:text-brand-cream/70 mt-1">
             {lang === 'bn'
@@ -427,8 +523,41 @@ export default function Purchase() {
             </div>
           </Card>
 
+          {/* Transparency Summary when using Live Backend ML + Business Rule Engine */}
+          {backendRecs && isBackendAuth && (
+            <Card className="p-3.5 bg-gradient-to-r from-emerald-50/70 to-amber-50/70 dark:from-emerald-950/20 dark:to-amber-950/20 border border-emerald-200/70 dark:border-emerald-900/40 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Sparkles className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <span className="font-bold text-brand-brown dark:text-brand-cream">
+                  {lang === 'bn' ? 'পূর্বাভাস ইঞ্জিন (লাইভ ডাটাবেস বিক্রয় থেকে):' : 'Forecast Engine (Live SQLite Sales):'}
+                </span>
+                <Badge variant="success">
+                  ML (HGB): {formatNum(backendRecs.filter((r) => r.forecast_method === 'ml_hgb').length)}
+                </Badge>
+                <Badge variant="info">
+                  Statistical: {formatNum(backendRecs.filter((r) => r.forecast_method !== 'ml_hgb').length)}
+                </Badge>
+                <Badge variant="warning">
+                  Reorder Logic: Business Rule
+                </Badge>
+              </div>
+              {forecastOriginDate && (
+                <span className="text-brand-brown/70 dark:text-brand-cream/70">
+                  Origin: <strong>{forecastOriginDate}</strong>
+                </span>
+              )}
+            </Card>
+          )}
+
           {/* Suggestion Cards */}
-          {filteredSuggestions.length === 0 ? (
+          {recsLoading ? (
+            <Card className="p-8 text-center text-brand-brown/70 dark:text-brand-cream/70">
+              <div className="animate-spin w-8 h-8 border-4 border-brand-orange border-t-transparent rounded-full mx-auto mb-3" />
+              <p className="font-semibold text-sm">
+                {lang === 'bn' ? 'বিক্রয় ইতিহাস বিশ্লেষণ করে চাহিদা পূর্বাভাস তৈরি হচ্ছে...' : 'Generating demand forecasts from sales history...'}
+              </p>
+            </Card>
+          ) : filteredSuggestions.length === 0 ? (
             <EmptyState
               icon={CheckCircle}
               title={lang === 'bn' ? 'কোনো পণ্য পাওয়া যায়নি' : 'No products available'}
@@ -463,6 +592,17 @@ export default function Purchase() {
                               <span className="px-2 py-0.5 rounded-full bg-brand-cream dark:bg-[#38200f] text-xs font-medium text-brand-brown dark:text-brand-cream">
                                 {t.categories[item.category] || item.category}
                               </span>
+                              {item.forecastLabel && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                    item.forecastMethod === 'ml_hgb'
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
+                                      : 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200'
+                                  }`}
+                                >
+                                  {item.forecastMethod === 'ml_hgb' ? 'ML Forecast (HGB)' : 'Statistical Forecast'}
+                                </span>
+                              )}
                               {needsOrder ? (
                                 <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200 text-xs font-bold">
                                   {lang === 'bn' ? 'অর্ডার প্রয়োজন' : 'Reorder Needed'}

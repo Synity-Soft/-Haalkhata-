@@ -140,6 +140,14 @@ export interface DashboardReportingPeriod {
   days: number
 }
 
+export interface DashboardTopProduct {
+  product_id: string
+  product_name: string
+  product_name_bn?: string | null
+  quantity_sold: number
+  revenue_bdt: number
+}
+
 export interface DashboardSummaryResponse {
   outlet_id: string
   outlet_name: string
@@ -157,9 +165,25 @@ export interface DashboardSummaryResponse {
   sales_transactions_count: number
   sales_line_items_count: number
   units_sold_by_unit: Record<string, number>
+  today_sales_revenue_bdt?: number
+  today_transactions_count?: number
+  gross_profit_bdt?: number
+  cash_sales_bdt?: number
+  top_selling_products?: DashboardTopProduct[]
 }
 
 // 2. Outlet Inventory
+export interface InventoryBatchDetail {
+  batch_id: string
+  remaining_quantity: number
+  initial_quantity: number
+  batch_received_date: string
+  expiry_date: string
+  batch_status: string
+  purchase_cost_per_unit_bdt: number
+  selling_price_per_unit_bdt: number
+}
+
 export interface OutletInventoryItem {
   product_id: string
   product_name: string
@@ -171,8 +195,11 @@ export interface OutletInventoryItem {
   selling_price_bdt?: number | null
   purchase_cost_bdt?: number | null
   reorder_point?: number | null
+  minimum_stock_level?: number | null
+  maximum_stock_level?: number | null
   is_low_stock?: boolean
   nearest_expiry_date?: string | null
+  batches?: InventoryBatchDetail[]
 }
 
 export interface OutletInventoryResponse {
@@ -214,7 +241,8 @@ export interface ExpiryBatchesResponse {
   outlet_id: string
   outlet_name: string
   reference_date: string
-  days_horizon: number
+  window_days?: number
+  days_horizon?: number
   summary: ExpirySummary
   upcoming_batches: ExpiryBatchItem[]
   expired_batches: ExpiryBatchItem[]
@@ -240,6 +268,196 @@ export interface SalesTrendResponse {
   total_transactions: number
   total_line_items: number
   trend: DailySalesPoint[]
+}
+
+// 5. Write / Transactional Schemas (Products, Batches, Sales)
+export interface ProductCreateRequest {
+  product_name: string
+  product_name_bn?: string | null
+  category: string
+  unit: string
+  selling_price_bdt: number
+  purchase_cost_bdt: number
+  reorder_point?: number
+  minimum_stock_level?: number
+  maximum_stock_level?: number
+  initial_quantity?: number
+  initial_expiry_date?: string | null
+}
+
+export interface ProductUpdateRequest {
+  product_name?: string
+  product_name_bn?: string | null
+  category?: string
+  unit?: string
+  selling_price_bdt?: number
+  purchase_cost_bdt?: number
+  reorder_point?: number
+  minimum_stock_level?: number
+  maximum_stock_level?: number
+}
+
+export interface ProductWriteResponse {
+  success: boolean
+  outlet_id: string
+  product_id: string
+  outlet_product_id: string
+  batch_id?: string | null
+  item: OutletInventoryItem
+}
+
+export interface BatchCreateRequest {
+  product_id: string
+  quantity: number
+  expiry_date: string
+  purchase_cost_per_unit_bdt?: number
+  selling_price_per_unit_bdt?: number
+  batch_received_date?: string
+}
+
+export interface BatchWriteResponse {
+  success: boolean
+  outlet_id: string
+  product_id: string
+  batch: InventoryBatchDetail
+  new_available_quantity: number
+}
+
+export interface SaleLineInput {
+  product_id: string
+  quantity: number
+  unit_selling_price_bdt?: number
+  discount_percentage?: number
+}
+
+export interface SaleCreateRequest {
+  items: SaleLineInput[]
+  payment_method?: string
+  customer_segment?: string
+  client_transaction_id?: string
+}
+
+export interface SaleBatchDeduction {
+  batch_id: string
+  deducted_quantity: number
+  remaining_quantity: number
+  expiry_date: string
+}
+
+export interface SaleLineResult {
+  sale_id: string
+  product_id: string
+  product_name: string
+  quantity_sold: number
+  unit_selling_price_bdt: number
+  total_sales_bdt: number
+  new_available_quantity: number
+  batch_deductions: SaleBatchDeduction[]
+}
+
+export interface SaleCreateResponse {
+  success: boolean
+  idempotent_replay: boolean
+  transaction_id: string
+  outlet_id: string
+  sale_date: string
+  payment_method: string
+  total_amount_bdt: number
+  total_units_sold: number
+  items: SaleLineResult[]
+}
+
+export interface SaleRecordItem {
+  sale_id: string
+  transaction_id: string
+  product_id: string
+  product_name: string
+  product_name_bn?: string | null
+  batch_id?: string | null
+  sale_date: string
+  sale_time?: string | null
+  quantity_sold: number
+  unit_selling_price_bdt: number
+  total_sales_bdt: number
+  payment_method: string
+}
+
+export interface OutletSalesListResponse {
+  outlet_id: string
+  total_records: number
+  items: SaleRecordItem[]
+}
+
+// 6. Live Forecasting & Reorder Recommendations
+export interface ProductForecastItem {
+  product_id: string
+  product_name: string
+  product_name_bn?: string | null
+  category: string
+  unit: string
+  current_stock: number
+  history_days_available: number
+  nonzero_sales_days_28d: number
+  observed_sales_7d: number
+  observed_sales_28d: number
+  forecast_7d: number
+  forecast_30d: number
+  daily_implied_demand_7d: number
+  daily_implied_demand_30d: number
+  forecast_method: 'ml_hgb' | 'statistical_fallback' | string
+  forecast_label: string
+  data_source: string
+  explanation: string
+}
+
+export interface OutletForecastsResponse {
+  success: boolean
+  outlet_id: string
+  outlet_name: string
+  forecast_origin_date: string
+  total_products: number
+  ml_predicted_count: number
+  statistical_fallback_count: number
+  items: ProductForecastItem[]
+}
+
+export interface ReorderRecommendationItem {
+  product_id: string
+  product_name: string
+  product_name_bn?: string | null
+  category: string
+  unit: string
+  current_stock: number
+  reorder_point: number
+  minimum_stock_level: number
+  selling_price_bdt: number
+  purchase_cost_bdt: number
+  planning_days: number
+  safety_stock_days: number
+  expected_demand: number
+  forecast_7d: number
+  forecast_30d: number
+  safety_stock: number
+  suggested_reorder_qty: number
+  estimated_order_cost_bdt: number
+  needs_reorder: boolean
+  urgency: 'CRITICAL' | 'REORDER' | 'OK' | string
+  forecast_method: 'ml_hgb' | 'statistical_fallback' | string
+  forecast_label: string
+  recommendation_method: string
+  reason: string
+}
+
+export interface ReorderRecommendationsResponse {
+  success: boolean
+  outlet_id: string
+  outlet_name: string
+  forecast_origin_date: string
+  planning_days: number
+  safety_stock_days: number
+  total_products: number
+  items_needing_reorder: number
+  items: ReorderRecommendationItem[]
 }
 
 // ─── API Client Methods ─────────────────────────────────────────────────────
@@ -273,14 +491,73 @@ export const api = {
 
   outletInventory: (
     outletId: string,
-    params?: { category?: string; limit?: number; offset?: number }
+    params?: { category?: string; include_out_of_stock?: boolean; limit?: number; offset?: number }
   ) => {
     const q = new URLSearchParams()
     if (params?.category) q.append('category', params.category)
+    if (params?.include_out_of_stock !== undefined) {
+      q.append('include_out_of_stock', String(params.include_out_of_stock))
+    }
     if (params?.limit !== undefined) q.append('limit', String(params.limit))
     if (params?.offset !== undefined) q.append('offset', String(params.offset))
     const qs = q.toString() ? `?${q.toString()}` : ''
     return request<OutletInventoryResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/inventory${qs}`)
+  },
+
+  createProduct: (outletId: string, data: ProductCreateRequest) =>
+    request<ProductWriteResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/products`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  updateProduct: (outletId: string, productId: string, data: ProductUpdateRequest) =>
+    request<ProductWriteResponse>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/products/${encodeURIComponent(productId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }
+    ),
+
+  createBatch: (outletId: string, data: BatchCreateRequest) =>
+    request<BatchWriteResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/batches`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  createSale: (outletId: string, data: SaleCreateRequest) =>
+    request<SaleCreateResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/sales`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  outletSales: (outletId: string, params?: { limit?: number; start_date?: string }) => {
+    const q = new URLSearchParams()
+    if (params?.limit !== undefined) q.append('limit', String(params.limit))
+    if (params?.start_date) q.append('start_date', params.start_date)
+    const qs = q.toString() ? `?${q.toString()}` : ''
+    return request<OutletSalesListResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/sales${qs}`)
+  },
+
+  outletForecasts: (outletId: string, params?: { horizon_days?: number; only_stocked?: boolean }) => {
+    const q = new URLSearchParams()
+    if (params?.horizon_days !== undefined) q.append('horizon_days', String(params.horizon_days))
+    if (params?.only_stocked !== undefined) q.append('only_stocked', String(params.only_stocked))
+    const qs = q.toString() ? `?${q.toString()}` : ''
+    return request<OutletForecastsResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/forecasts${qs}`)
+  },
+
+  reorderRecommendations: (
+    outletId: string,
+    params?: { planning_days?: number; safety_stock_days?: number }
+  ) => {
+    const q = new URLSearchParams()
+    if (params?.planning_days !== undefined) q.append('planning_days', String(params.planning_days))
+    if (params?.safety_stock_days !== undefined) q.append('safety_stock_days', String(params.safety_stock_days))
+    const qs = q.toString() ? `?${q.toString()}` : ''
+    return request<ReorderRecommendationsResponse>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/reorder-recommendations${qs}`
+    )
   },
 
   expiryBatches: (

@@ -48,7 +48,7 @@ Core Instructions:
      * Customer dues / credit ledger -> call get_customer_dues.
    - NEVER invent, hallucinate, or extrapolate financial or stock figures.
    - Base all answers strictly on the figures returned by the tools.
-   - Temporal reference: The current operating date is 2026-11-16. The latest recorded business sales day in the ledger is 2026-11-15. When asked for 'today's sales' (আজকের বিক্রি), query the latest recorded sales date (2026-11-15) and report the exact figures from the ledger.
+   - Temporal reference: Always use the Reference date and Latest recorded sales date supplied in the prompt context (or omit dates to let the tool default to the outlet's current ledger dates). When asked for 'today's sales' (আজকের বিক্রি), query the latest recorded sales date provided and report the exact figures from the ledger.
 
 3. ARCHITECTURAL TRANSPARENCY:
    - Note on customer dues (*বাকির খাতা*): Individual customer credit ledger balances are stored securely offline in the shop's local browser database (Dexie.js / IndexedDB), while backend tools report supplier liabilities and central inventory.
@@ -250,11 +250,12 @@ class AIBusinessAgent:
             tools=gemini_tools,
         )
 
+        ref_date, latest_sales_date = mcp_client.resolve_outlet_dates(authorized_outlet_id)
         user_content = types.Content(
             role="user",
             parts=[types.Part.from_text(
                 text=f"Outlet: {shop_label} (ID: {authorized_outlet_id})\n"
-                     f"Reference date: 2026-11-16 (Latest recorded sales date: 2026-11-15)\n"
+                     f"Reference date: {ref_date} (Latest recorded sales date: {latest_sales_date})\n"
                      f"Question: {question}"
             )],
         )
@@ -346,13 +347,14 @@ class AIBusinessAgent:
         q_lower = question.lower()
         tools_used: List[str] = []
         is_bn = any(ord(char) >= 0x0980 and ord(char) <= 0x09FF for char in question)
+        ref_date, latest_sales_date = mcp_client.resolve_outlet_dates(authorized_outlet_id)
 
         # 1. Sales question
         if any(w in q_lower for w in ["বিক্রি", "সেল", "বিক্রয়", "sale", "sales", "sell", "revenue", "sold"]):
             tools_used.append("get_sales_summary")
             data = await mcp_client.call_tool(
                 "get_sales_summary",
-                {"start_date": "2026-11-15", "end_date": "2026-11-15"},
+                {"start_date": latest_sales_date, "end_date": latest_sales_date},
                 authorized_outlet_id,
             )
             revenue = data.get("total_sales_bdt", 0.0)
@@ -361,7 +363,7 @@ class AIBusinessAgent:
 
             if is_bn:
                 reply = (
-                    f"📊 **{shop_label}-এর সর্বশেষ বিক্রির হিসাব (১৫ নভেম্বর ২০২৬):**\n\n"
+                    f"📊 **{shop_label}-এর সর্বশেষ বিক্রির হিসাব ({latest_sales_date}):**\n\n"
                     f"- 💰 **মোট বিক্রি:** {revenue:,.2f} টাকা\n"
                     f"- 🧾 **মোট লেনদেন:** {tx_count:,} টি\n"
                     f"- 📈 **মুনাফা মার্জিন:** {margin:.1f}%\n\n"
@@ -369,7 +371,7 @@ class AIBusinessAgent:
                 )
             else:
                 reply = (
-                    f"📊 **Sales Summary for {shop_label} (Nov 15, 2026):**\n\n"
+                    f"📊 **Sales Summary for {shop_label} ({latest_sales_date}):**\n\n"
                     f"- 💰 **Total Revenue:** {revenue:,.2f} BDT\n"
                     f"- 🧾 **Transactions:** {tx_count:,}\n"
                     f"- 📈 **Profit Margin:** {margin:.1f}%\n\n"
@@ -400,7 +402,11 @@ class AIBusinessAgent:
         # 3. Expiry question
         if any(w in q_lower for w in ["মেয়াদ", "মেয়াদ", "এক্সপায়ার", "এক্সপায়ার", "ঝুঁকি", "expiry", "expire", "batch"]):
             tools_used.append("check_expiry")
-            data = await mcp_client.call_tool("check_expiry", {"days_ahead": 30}, authorized_outlet_id)
+            data = await mcp_client.call_tool(
+                "check_expiry",
+                {"days_ahead": 30, "reference_date": ref_date},
+                authorized_outlet_id,
+            )
             batches = data.get("batches", [])
             total_risk = data.get("total_batches_at_risk", 0)
 
@@ -508,7 +514,11 @@ class AIBusinessAgent:
 
         # 4. General / insights question
         tools_used.append("get_business_insights")
-        data = await mcp_client.call_tool("get_business_insights", {"days": 30}, authorized_outlet_id)
+        data = await mcp_client.call_tool(
+            "get_business_insights",
+            {"days": 30, "reference_date": ref_date},
+            authorized_outlet_id,
+        )
         fin = data.get("financial_summary", {})
         recs = data.get("actionable_recommendations", [])[:2]
 

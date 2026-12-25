@@ -96,7 +96,8 @@ export function Header({ onMenuClick }: HeaderProps) {
 
     // 1. Expiring batches (within 15 days, or already expired)
     for (const b of batches) {
-      if (b.deleted || b.currentQuantity <= 0) continue
+      const qty = b.quantity ?? (b as any).currentQuantity ?? 0
+      if (b.deleted || qty <= 0) continue
       const diffDays = Math.ceil((new Date(b.expiryDate).getTime() - now) / (1000 * 60 * 60 * 24))
       if (diffDays <= 15) {
         const prod = products.find((p) => p.id === b.productId)
@@ -108,7 +109,7 @@ export function Header({ onMenuClick }: HeaderProps) {
           title: diffDays <= 0
             ? (lang === 'bn' ? `${prodName} মেয়াদোত্তীর্ণ হয়েছে!` : `${prodName} has expired!`)
             : (lang === 'bn' ? `${prodName} - মেয়াদ ${diffDays} দিনে শেষ হবে` : `${prodName} expires in ${diffDays} days`),
-          desc: lang === 'bn' ? `${b.currentQuantity} একক মজুদ দ্রুত নিষ্পত্তি করুন` : `Discount or return ${b.currentQuantity} remaining units`,
+          desc: lang === 'bn' ? `${qty} একক মজুদ দ্রুত নিষ্পত্তি করুন` : `Discount or return ${qty} remaining units`,
           time: diffDays <= 3 ? (lang === 'bn' ? 'জরুরি' : 'Urgent') : (lang === 'bn' ? 'আসন্ন' : 'Upcoming'),
           link: '/expiry',
         })
@@ -119,7 +120,7 @@ export function Header({ onMenuClick }: HeaderProps) {
     for (const p of products) {
       if (p.deleted) continue
       const prodBatches = batches.filter((b) => b.productId === p.id && !b.deleted)
-      const currentStock = prodBatches.reduce((sum, b) => sum + b.currentQuantity, 0)
+      const currentStock = prodBatches.reduce((sum, b) => sum + (b.quantity ?? (b as any).currentQuantity ?? 0), 0)
       if (currentStock <= 15) {
         const prodName = lang === 'bn' ? p.name : (p.nameEn || p.name)
         list.push({
@@ -137,7 +138,7 @@ export function Header({ onMenuClick }: HeaderProps) {
     // 3. Unpaid customer credits
     const unpaidCredits = credits.filter((c) => !c.deleted && !c.isPaid)
     if (unpaidCredits.length > 0) {
-      const totalDue = unpaidCredits.reduce((sum, c) => sum + (c.dueAmount || 0), 0)
+      const totalDue = unpaidCredits.reduce((sum, c) => sum + (c.amount ?? (c as any).dueAmount ?? 0), 0)
       list.push({
         id: 'credit-unpaid-summary',
         type: 'credit',

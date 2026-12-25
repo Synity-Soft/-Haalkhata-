@@ -38,8 +38,9 @@ export default function Inventory() {
   const products = rawProducts || []
   const batches = rawBatches || []
 
-  // Backend Integration State (Stage 4.9)
+  // Backend Integration State (Stage 4.9 + Phase 2 CRUD)
   const outletId = getAuditedOutletId(shopId)
+  const isBackendAuth = Boolean(outletId && api.getAuthToken())
   const [backendItems, setBackendItems] = useState<OutletInventoryItem[] | null>(null)
   const [backendTotal, setBackendTotal] = useState<number>(0)
   const [inventoryLoading, setInventoryLoading] = useState(false)
@@ -56,7 +57,7 @@ export default function Inventory() {
     setInventoryLoading(true)
     setInventoryError(null)
     try {
-      const res = await api.outletInventory(outletId, { limit: 200 })
+      const res = await api.outletInventory(outletId, { include_out_of_stock: true, limit: 200 })
       setBackendItems(res.items)
       setBackendTotal(res.total_matching_products)
     } catch (err: any) {
@@ -71,6 +72,14 @@ export default function Inventory() {
 
   useEffect(() => {
     fetchInventory()
+  }, [fetchInventory])
+
+  useEffect(() => {
+    const onUpdated = () => {
+      fetchInventory()
+    }
+    window.addEventListener('haalkhata:data-updated', onUpdated)
+    return () => window.removeEventListener('haalkhata:data-updated', onUpdated)
   }, [fetchInventory])
 
   const dataSource: 'backend' | 'local' | 'loading' | 'error' = inventoryLoading
@@ -90,10 +99,12 @@ export default function Inventory() {
   // Modals state
   const [productModalOpen, setProductModalOpen] = useState(false)
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
+  const [editingBackendItem, setEditingBackendItem] = useState<OutletInventoryItem | null>(null)
   const [batchModalOpen, setBatchModalOpen] = useState(false)
   const [targetProductId, setTargetProductId] = useState<string | null>(null)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [deletingProductId, setDeletingProductId] = useState<string | null>(null)
+  const [savingAction, setSavingAction] = useState(false)
 
   // Product Form state
   const [formName, setFormName] = useState('')
@@ -182,6 +193,7 @@ export default function Inventory() {
   // Handlers
   const handleOpenAddProduct = () => {
     setEditingProduct(null)
+    setEditingBackendItem(null)
     setFormName('')
     setFormCategory('grain')
     setFormCostPrice(50)
@@ -195,6 +207,7 @@ export default function Inventory() {
   }
 
   const handleOpenEditProduct = (p: Product) => {
+    setEditingBackendItem(null)
     setEditingProduct(p)
     setFormName(p.name)
     setFormCategory(p.category)
@@ -204,41 +217,87 @@ export default function Inventory() {
     setProductModalOpen(true)
   }
 
+  const handleOpenEditBackendProduct = (item: OutletInventoryItem) => {
+    setEditingProduct(null)
+    setEditingBackendItem(item)
+    setFormName(item.product_name_bn || item.product_name)
+    setFormCategory((item.category as ProductCategory) || 'grain')
+    setFormCostPrice(item.purchase_cost_bdt ?? 0)
+    setFormSellingPrice(item.selling_price_bdt ?? 0)
+    setFormUnit(item.unit || 'kg')
+    setProductModalOpen(true)
+  }
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!formName.trim()) return
+    if (!formName.trim() || savingAction) return
 
-    if (editingProduct) {
-      await updateProduct(editingProduct.id, {
-        name: formName.trim(),
-        category: formCategory,
-        costPrice: Number(formCostPrice),
-        sellingPrice: Number(formSellingPrice),
-        unit: formUnit,
-      })
-    } else {
-      const newProdId = await addProduct({
-        shopId,
-        name: formName.trim(),
-        category: formCategory,
-        costPrice: Number(formCostPrice),
-        sellingPrice: Number(formSellingPrice),
-        unit: formUnit,
-      })
+    setSavingAction(true)
+    try {
+      if (isBackendAuth && outletId) {
+        if (editingBackendItem) {
+          await api.updateProduct(outletId, editingBackendItem.product_id, {
+            product_name: formName.trim(),
+            product_name_bn: formName.trim(),
+            category: formCategory,
+            unit: formUnit,
+            purchase_cost_bdt: Number(formCostPrice),
+            selling_price_bdt: Number(formSellingPrice),
+          })
+        } else {
+          await api.createProduct(outletId, {
+            product_name: formName.trim(),
+            product_name_bn: formName.trim(),
+            category: formCategory,
+            unit: formUnit,
+            purchase_cost_bdt: Number(formCostPrice),
+            selling_price_bdt: Number(formSellingPrice),
+            initial_quantity: Number(formInitialBatchQty) || 0,
+            initial_expiry_date: formInitialBatchQty > 0 ? formInitialExpiry : undefined,
+          })
+        }
+        await fetchInventory()
+        window.dispatchEvent(new Event('haalkhata:data-updated'))
+      } else {
+        if (editingProduct) {
+          await updateProduct(editingProduct.id, {
+            name: formName.trim(),
+            category: formCategory,
+            costPrice: Number(formCostPrice),
+            sellingPrice: Number(formSellingPrice),
+            unit: formUnit,
+          })
+        } else {
+          const newProdId = await addProduct({
+            shopId,
+            name: formName.trim(),
+            category: formCategory,
+            costPrice: Number(formCostPrice),
+            sellingPrice: Number(formSellingPrice),
+            unit: formUnit,
+          })
 
-      if (formInitialBatchQty > 0) {
-        await addBatch({
-          productId: newProdId,
-          shopId,
-          quantity: Number(formInitialBatchQty),
-          expiryDate: formInitialExpiry,
-          addedAt: new Date().toISOString(),
-        })
+          if (formInitialBatchQty > 0) {
+            await addBatch({
+              productId: newProdId,
+              shopId,
+              quantity: Number(formInitialBatchQty),
+              expiryDate: formInitialExpiry,
+              addedAt: new Date().toISOString(),
+            })
+          }
+        }
       }
-    }
 
-    setProductModalOpen(false)
-    showSaveToast(lang === 'bn' ? 'পণ্য সফলভাবে সংরক্ষিত হয়েছে' : 'Product saved successfully')
+      setProductModalOpen(false)
+      setEditingBackendItem(null)
+      showSaveToast(lang === 'bn' ? 'পণ্য সফলভাবে সংরক্ষিত হয়েছে' : 'Product saved successfully')
+    } catch (err: any) {
+      console.error('Failed to save product:', err)
+      showSaveToast(err?.detail || err?.message || (lang === 'bn' ? 'পণ্য সংরক্ষণ ব্যর্থ হয়েছে' : 'Failed to save product'))
+    } finally {
+      setSavingAction(false)
+    }
   }
 
   const handleOpenAddBatch = (productId: string) => {
@@ -252,18 +311,36 @@ export default function Inventory() {
 
   const handleSaveBatch = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!targetProductId || batchQty <= 0) return
+    if (!targetProductId || batchQty <= 0 || savingAction) return
 
-    await addBatch({
-      productId: targetProductId,
-      shopId,
-      quantity: Number(batchQty),
-      expiryDate: batchExpiry,
-      addedAt: new Date().toISOString(),
-    })
+    setSavingAction(true)
+    try {
+      if (isBackendAuth && outletId) {
+        await api.createBatch(outletId, {
+          product_id: targetProductId,
+          quantity: Number(batchQty),
+          expiry_date: batchExpiry,
+        })
+        await fetchInventory()
+        window.dispatchEvent(new Event('haalkhata:data-updated'))
+      } else {
+        await addBatch({
+          productId: targetProductId,
+          shopId,
+          quantity: Number(batchQty),
+          expiryDate: batchExpiry,
+          addedAt: new Date().toISOString(),
+        })
+      }
 
-    setBatchModalOpen(false)
-    showSaveToast(lang === 'bn' ? 'নতুন ব্যাচ যোগ করা হয়েছে' : 'New batch added successfully')
+      setBatchModalOpen(false)
+      showSaveToast(lang === 'bn' ? 'নতুন ব্যাচ যোগ করা হয়েছে' : 'New batch added successfully')
+    } catch (err: any) {
+      console.error('Failed to save batch:', err)
+      showSaveToast(err?.detail || err?.message || (lang === 'bn' ? 'ব্যাচ যোগ ব্যর্থ হয়েছে' : 'Failed to add batch'))
+    } finally {
+      setSavingAction(false)
+    }
   }
 
   const handleDeleteProduct = async () => {
@@ -392,69 +469,148 @@ export default function Inventory() {
           />
         ) : (
           <Stagger className="space-y-3">
-            {filteredBackendItems.map((item) => (
-              <Card key={item.product_id} className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="flex items-start gap-3 flex-1 min-w-0">
-                  <div className="mt-0.5 shrink-0">
-                    <ProductIcon name={item.product_name} category={item.category as any} size={36} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-bold text-base text-brand-brown dark:text-brand-cream truncate">
-                        {lang === 'bn' ? (item.product_name_bn || item.product_name) : item.product_name}
-                      </h3>
-                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-brand-cream/60 dark:bg-black/30 border border-brand-brown/10 text-brand-brown/70 dark:text-brand-cream/70">
-                        {item.product_id}
-                      </span>
-                      {item.is_low_stock ? (
-                        <Badge variant="warning" className="flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3" />
-                          <span>{t.inventory.lowStock}</span>
-                        </Badge>
-                      ) : (
-                        <Badge variant="success" className="flex items-center gap-1">
-                          <CheckCircle className="w-3 h-3" />
-                          <span>{t.inventory.inStock}</span>
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-brand-brown/70 dark:text-brand-cream/70 mt-1 flex-wrap">
-                      <span>শ্রেণি: <strong>{item.category}</strong></span>
-                      <span>•</span>
-                      <span>পরিমাপ একক: <strong>{item.unit}</strong></span>
-                      <span>•</span>
-                      <span>সক্রিয় ব্যাচ: <strong>{toBengaliDigits(item.active_batch_count)} টি</strong></span>
-                      {item.nearest_expiry_date && (
-                        <>
-                          <span>•</span>
-                          <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold">
-                            <Clock className="w-3 h-3" />
-                            নিকটবর্তী মেয়াদ: {item.nearest_expiry_date}
+            {filteredBackendItems.map((item) => {
+              const isExpanded = expandedProductId === item.product_id
+              const batchesList = item.batches || []
+              return (
+                <Card key={item.product_id} className="p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3 flex-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedProductId(isExpanded ? null : item.product_id)}
+                        className="mt-1 p-1 rounded-lg hover:bg-brand-cream/40 text-brand-brown/60 dark:text-brand-cream/60"
+                        title={lang === 'bn' ? 'ব্যাচ বিস্তারিত দেখুন' : 'Toggle batches'}
+                      >
+                        {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      </button>
+                      <div className="mt-0.5 shrink-0">
+                        <ProductIcon name={item.product_name} category={item.category as any} size={36} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-bold text-base text-brand-brown dark:text-brand-cream truncate">
+                            {lang === 'bn' ? (item.product_name_bn || item.product_name) : item.product_name}
+                          </h3>
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-brand-cream/60 dark:bg-black/30 border border-brand-brown/10 text-brand-brown/70 dark:text-brand-cream/70">
+                            {item.product_id}
                           </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4 justify-between md:justify-end border-t md:border-t-0 pt-3 md:pt-0">
-                  <div className="text-right">
-                    <div className="text-xs text-brand-brown/60 dark:text-brand-cream/60">মজুদ পরিমাণ</div>
-                    <div className="text-lg font-black text-brand-brown dark:text-brand-cream">
-                      {formatNum(item.available_quantity)} <span className="text-xs font-normal text-brand-brown/70 dark:text-brand-cream/70">{item.unit}</span>
-                    </div>
-                  </div>
-                  {item.selling_price_bdt !== null && item.selling_price_bdt !== undefined && (
-                    <div className="text-right border-l pl-3 border-brand-brown/10">
-                      <div className="text-xs text-brand-brown/60 dark:text-brand-cream/60">খুচরা মূল্য</div>
-                      <div className="text-base font-bold text-brand-orange">
-                        ৳{formatNum(item.selling_price_bdt)}
+                          {item.available_quantity <= 0 ? (
+                            <Badge variant="danger" className="flex items-center gap-1">
+                              <XCircle className="w-3 h-3" />
+                              <span>{t.inventory.outOfStock}</span>
+                            </Badge>
+                          ) : item.is_low_stock ? (
+                            <Badge variant="warning" className="flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>{t.inventory.lowStock}</span>
+                            </Badge>
+                          ) : (
+                            <Badge variant="success" className="flex items-center gap-1">
+                              <CheckCircle className="w-3 h-3" />
+                              <span>{t.inventory.inStock}</span>
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 text-xs text-brand-brown/70 dark:text-brand-cream/70 mt-1 flex-wrap">
+                          <span>শ্রেণি: <strong>{item.category}</strong></span>
+                          <span>•</span>
+                          <span>পরিমাপ একক: <strong>{item.unit}</strong></span>
+                          <span>•</span>
+                          <span>সক্রিয় ব্যাচ: <strong>{toBengaliDigits(item.active_batch_count)} টি</strong></span>
+                          {item.reorder_point !== undefined && item.reorder_point !== null && (
+                            <>
+                              <span>•</span>
+                              <span>রিঅর্ডার পয়েন্ট: <strong>{formatNum(item.reorder_point)}</strong></span>
+                            </>
+                          )}
+                          {item.nearest_expiry_date && (
+                            <>
+                              <span>•</span>
+                              <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold">
+                                <Clock className="w-3 h-3" />
+                                নিকটবর্তী মেয়াদ: {item.nearest_expiry_date}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
+
+                    <div className="flex items-center gap-3 sm:gap-4 justify-between md:justify-end border-t md:border-t-0 pt-3 md:pt-0">
+                      <div className="text-right">
+                        <div className="text-xs text-brand-brown/60 dark:text-brand-cream/60">মজুদ পরিমাণ</div>
+                        <div className="text-lg font-black text-brand-brown dark:text-brand-cream">
+                          {formatNum(item.available_quantity)} <span className="text-xs font-normal text-brand-brown/70 dark:text-brand-cream/70">{item.unit}</span>
+                        </div>
+                      </div>
+                      {item.selling_price_bdt !== null && item.selling_price_bdt !== undefined && (
+                        <div className="text-right border-l pl-3 border-brand-brown/10">
+                          <div className="text-xs text-brand-brown/60 dark:text-brand-cream/60">খুচরা মূল্য</div>
+                          <div className="text-base font-bold text-brand-orange">
+                            ৳{formatNum(item.selling_price_bdt)}
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5 border-l pl-3 border-brand-brown/10">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleOpenAddBatch(item.product_id)}
+                          title={t.inventory.addBatch}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleOpenEditBackendProduct(item)}
+                          title={t.common.edit || 'Edit'}
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="pt-3 border-t border-[#F0D080]/40 dark:border-[#4D2A00]/60 space-y-2">
+                      <div className="flex items-center justify-between text-xs font-bold text-brand-brown/80 dark:text-brand-cream/80">
+                        <span className="flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-brand-orange" />
+                          <span>{lang === 'bn' ? 'FEFO ব্যাচ তালিকা (আগে মেয়াদোত্তীর্ণ আগে বিক্রি)' : 'FEFO Batch List'}</span>
+                        </span>
+                        <span>{formatNum(batchesList.length)} {lang === 'bn' ? 'ব্যাচ' : 'batches'}</span>
+                      </div>
+                      {batchesList.length === 0 ? (
+                        <p className="text-xs text-brand-brown/60 dark:text-brand-cream/60">
+                          {lang === 'bn' ? 'কোনো সক্রিয় ব্যাচ নেই।' : 'No active batches.'}
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {batchesList.map((b) => (
+                            <div
+                              key={b.batch_id}
+                              className="p-2.5 rounded-xl bg-brand-cream/25 dark:bg-black/25 border border-[#F0D080]/40 text-xs flex items-center justify-between gap-2"
+                            >
+                              <div>
+                                <div className="font-mono font-bold text-[11px]">{b.batch_id}</div>
+                                <div className="text-brand-brown/70 dark:text-brand-cream/70">
+                                  {lang === 'bn' ? 'মেয়াদ:' : 'Exp:'} {b.expiry_date}
+                                </div>
+                              </div>
+                              <div className="text-right font-bold">
+                                {formatNum(b.remaining_quantity)} {item.unit}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   )}
-                </div>
-              </Card>
-            ))}
+                </Card>
+              )
+            })}
           </Stagger>
         )
       ) : filteredProducts.length === 0 ? (
@@ -769,7 +925,7 @@ export default function Inventory() {
             </div>
           </div>
 
-          {!editingProduct && (
+          {!editingProduct && !editingBackendItem && (
             <div className="p-3 rounded-xl bg-brand-cream/30 border border-[#F0D080]/50 space-y-3">
               <span className="text-xs font-bold text-brand-orange block">
                 {lang === 'bn' ? 'প্রাথমিক স্টক ও মেয়াদ (ঐচ্ছিক)' : 'Initial Batch & Expiry (Optional)'}

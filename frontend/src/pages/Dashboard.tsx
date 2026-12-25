@@ -38,7 +38,14 @@ import { TimeScene, SpringTabs, type TabItem, AnimatedNumber, Sparkline, StockBa
 import { QuickSaleModal } from '@/components/sales/QuickSaleModal'
 import { VoiceBookkeepingModal } from '@/components/voice/VoiceBookkeepingModal'
 import { toBengaliDigits, formatBengaliCurrency } from '@/lib/bn'
-import { api, getAuditedOutletId, type DashboardSummaryResponse } from '@/lib/api'
+import {
+  api,
+  getAuditedOutletId,
+  type DashboardSummaryResponse,
+  type SalesTrendResponse,
+  type ReorderRecommendationItem,
+  type OutletInventoryItem,
+} from '@/lib/api'
 import { INITIAL_EXPENSES } from '@/mock/haalkhataFeatures'
 import type { BatchWithRisk, Product, Expense } from '@/types'
 
@@ -84,15 +91,22 @@ export default function Dashboard() {
   const sales = rawSales || []
   const credits = rawCredits || []
 
-  // Backend Integration State (Stage 4.9)
+  // Backend Integration State (Stage 4.9 + Phase 2 Authoritative SQLite Sync)
   const outletId = getAuditedOutletId(shopId)
+  const isBackendAuth = Boolean(outletId && api.getAuthToken())
   const [backendSummary, setBackendSummary] = useState<DashboardSummaryResponse | null>(null)
+  const [backendTrend, setBackendTrend] = useState<SalesTrendResponse | null>(null)
+  const [backendReorders, setBackendReorders] = useState<ReorderRecommendationItem[] | null>(null)
+  const [backendInventorySample, setBackendInventorySample] = useState<OutletInventoryItem[] | null>(null)
   const [summaryLoading, setSummaryLoading] = useState(false)
   const [summaryError, setSummaryError] = useState<string | null>(null)
 
   const fetchDashboardSummary = useCallback(async () => {
     if (!outletId) {
       setBackendSummary(null)
+      setBackendTrend(null)
+      setBackendReorders(null)
+      setBackendInventorySample(null)
       setSummaryLoading(false)
       setSummaryError(null)
       return
@@ -100,12 +114,25 @@ export default function Dashboard() {
     setSummaryLoading(true)
     setSummaryError(null)
     try {
-      const data = await api.dashboardSummary(outletId)
-      setBackendSummary(data)
+      const [summaryRes, trendRes, invRes, reorderRes] = await Promise.all([
+        api.dashboardSummary(outletId),
+        api.salesTrend(outletId, { days: 7 }).catch(() => null),
+        api.outletInventory(outletId, { limit: 12 }).catch(() => null),
+        api.getAuthToken()
+          ? api.reorderRecommendations(outletId, { planning_days: 7, safety_stock_days: 3 }).catch(() => null)
+          : Promise.resolve(null),
+      ])
+      setBackendSummary(summaryRes)
+      setBackendTrend(trendRes)
+      setBackendInventorySample(invRes?.items || null)
+      setBackendReorders(reorderRes?.items || null)
     } catch (err: any) {
       console.warn('Dashboard summary backend fetch failed, using local fallback:', err)
       setSummaryError(err.message || 'Backend unreachable')
       setBackendSummary(null)
+      setBackendTrend(null)
+      setBackendInventorySample(null)
+      setBackendReorders(null)
     } finally {
       setSummaryLoading(false)
     }
@@ -113,6 +140,12 @@ export default function Dashboard() {
 
   useEffect(() => {
     fetchDashboardSummary()
+  }, [fetchDashboardSummary])
+
+  useEffect(() => {
+    const onUpdated = () => fetchDashboardSummary()
+    window.addEventListener('haalkhata:data-updated', onUpdated)
+    return () => window.removeEventListener('haalkhata:data-updated', onUpdated)
   }, [fetchDashboardSummary])
 
   const dataSource: 'backend' | 'local' | 'loading' | 'error' = summaryLoading
@@ -223,28 +256,38 @@ export default function Dashboard() {
     }
   }, [sales, periodTab])
 
-  // Provenance-isolated displayed values (Always update when live sales happen)
+  // Authoritative values from Backend SQLite when authenticated, falling back to Dexie only offline
   const salesTotal = useMemo(() => {
-    if (periodTab === 'today') {
-      return localSalesTotal > 0 ? localSalesTotal : (backendSummary ? Math.round(backendSummary.sales_revenue_bdt / 30) : 0)
-    }
     if (backendSummary) {
-      if (periodTab === 'month') return backendSummary.sales_revenue_bdt + localSalesTotal
-      if (periodTab === 'week') return Math.round((backendSummary.sales_revenue_bdt / 30) * 7) + localSalesTotal
+      if (periodTab === 'today') {
+        return Math.round(backendSummary.today_sales_revenue_bdt ?? 0)
+      }
+      if (periodTab === 'week' && backendTrend) {
+        return Math.round(backendTrend.total_revenue_bdt)
+      }
+      if (periodTab === 'week') {
+        return Math.round((backendSummary.sales_revenue_bdt / Math.max(backendSummary.reporting_period?.days || 30, 1)) * 7)
+      }
+      return Math.round(backendSummary.sales_revenue_bdt)
     }
     return localSalesTotal
-  }, [backendSummary, periodTab, localSalesTotal])
+  }, [backendSummary, backendTrend, periodTab, localSalesTotal])
 
   const transactionCount = useMemo(() => {
-    if (periodTab === 'today') {
-      return localTransactionCount > 0 ? localTransactionCount : (backendSummary ? Math.max(1, Math.round(backendSummary.sales_transactions_count / 30)) : 0)
-    }
     if (backendSummary) {
-      if (periodTab === 'month') return backendSummary.sales_transactions_count + localTransactionCount
-      if (periodTab === 'week') return Math.round((backendSummary.sales_transactions_count / 30) * 7) + localTransactionCount
+      if (periodTab === 'today') {
+        return backendSummary.today_transactions_count ?? 0
+      }
+      if (periodTab === 'week' && backendTrend) {
+        return backendTrend.total_transactions
+      }
+      if (periodTab === 'week') {
+        return Math.round((backendSummary.sales_transactions_count / Math.max(backendSummary.reporting_period?.days || 30, 1)) * 7)
+      }
+      return backendSummary.sales_transactions_count
     }
     return localTransactionCount
-  }, [backendSummary, periodTab, localTransactionCount])
+  }, [backendSummary, backendTrend, periodTab, localTransactionCount])
 
   const displayedLowStockCount = backendSummary
     ? backendSummary.low_stock_products_count
@@ -254,7 +297,7 @@ export default function Dashboard() {
     ? backendSummary.batches_expiring_7d
     : expiryStats.highRiskBatches
 
-  // Expenses, Cash Received, and Estimated Gross Profit for Section 4.11
+  // Expenses, Cash Received, and Gross Profit derived from real backend ledger when available
   const displayedExpenses = useMemo(() => {
     const sum = expenses.reduce((acc, e) => acc + e.amount, 0)
     if (periodTab === 'today') return Math.round(sum / 30)
@@ -263,16 +306,33 @@ export default function Dashboard() {
   }, [expenses, periodTab])
 
   const displayedCashReceived = useMemo(() => {
-    return Math.max(0, Math.round(salesTotal * 0.85))
-  }, [salesTotal])
+    if (backendSummary && backendSummary.cash_sales_bdt !== undefined) {
+      if (periodTab === 'month') return Math.round(backendSummary.cash_sales_bdt)
+      const ratio = backendSummary.sales_revenue_bdt > 0
+        ? backendSummary.cash_sales_bdt / backendSummary.sales_revenue_bdt
+        : 0
+      return Math.round(salesTotal * ratio)
+    }
+    return Math.round(salesTotal * 0.85)
+  }, [backendSummary, periodTab, salesTotal])
 
   const displayedGrossProfit = useMemo(() => {
+    if (backendSummary && backendSummary.gross_profit_bdt !== undefined) {
+      if (periodTab === 'month') return Math.max(0, Math.round(backendSummary.gross_profit_bdt) - displayedExpenses)
+      const marginRatio = backendSummary.sales_revenue_bdt > 0
+        ? backendSummary.gross_profit_bdt / backendSummary.sales_revenue_bdt
+        : 0
+      return Math.max(0, Math.round(salesTotal * marginRatio) - displayedExpenses)
+    }
     const margin = Math.round(salesTotal * 0.22)
     return Math.max(0, margin - displayedExpenses)
-  }, [salesTotal, displayedExpenses])
+  }, [backendSummary, periodTab, salesTotal, displayedExpenses])
 
-  // Sparkline data (last 7 daily totals)
+  // Sparkline data (last 7 daily totals from backend trend when available)
   const sparklineData = useMemo(() => {
+    if (backendTrend && backendTrend.trend && backendTrend.trend.length > 0) {
+      return backendTrend.trend.map((pt) => Math.round(pt.revenue_bdt))
+    }
     const days = Array.from({ length: 7 }, (_, i) => {
       const d = subDays(new Date(), 6 - i)
       const dayStr = format(d, 'yyyy-MM-dd')
@@ -280,8 +340,8 @@ export default function Dashboard() {
         .filter((s) => s.soldAt && s.soldAt.startsWith(dayStr))
         .reduce((sum, s: any) => sum + Number((s.totalAmount ?? s.totalPrice ?? (s.quantity * (s.pricePerUnit ?? s.unitPrice ?? 0))) || 0), 0)
     })
-    return days.some((v) => v > 0) ? days : [800, 1200, 1100, 1900, 2400, 2100, 2800]
-  }, [sales])
+    return days
+  }, [backendTrend, sales])
 
   // Top purchase recommendations preview
   const purchasePreview = useMemo(() => {
@@ -306,8 +366,19 @@ export default function Dashboard() {
       .slice(0, 3)
   }, [products, batches, sales, currentShop])
 
-  // Key staples for StockBar card (Rice, Dal, Oil)
+  // Key items for StockBar card (Live backend inventory first, Dexie fallback only when offline)
   const stapleStock = useMemo(() => {
+    if (backendInventorySample && backendInventorySample.length > 0) {
+      return backendInventorySample.slice(0, 4).map((item) => ({
+        name: lang === 'bn' ? (item.product_name_bn || item.product_name) : item.product_name,
+        category: item.category,
+        current: item.available_quantity,
+        max: Math.max(item.maximum_stock_level || 50, item.available_quantity, 10),
+        threshold: item.reorder_point || 5,
+        unit: item.unit,
+      }))
+    }
+
     const getStock = (matchWord: string) => {
       const matchProds = products.filter((p) => p.name.includes(matchWord))
       const ids = new Set(matchProds.map((p) => p.id))
@@ -317,20 +388,20 @@ export default function Dashboard() {
     }
 
     return [
-      { name: 'মিনিকেট চাল', category: 'rice', current: getStock('চাল') || 45, max: 100, unit: 'কেজি' },
-      { name: 'মসুর ডাল', category: 'dal', current: getStock('ডাল') || 18, max: 50, unit: 'কেজি' },
-      { name: 'সয়াবিন তেল', category: 'oil', current: getStock('তেল') || 8, max: 40, unit: 'লিটার' },
+      { name: 'মিনিকেট চাল', category: 'rice', current: getStock('চাল'), max: 100, threshold: 15, unit: 'কেজি' },
+      { name: 'মসুর ডাল', category: 'dal', current: getStock('ডাল'), max: 50, threshold: 15, unit: 'কেজি' },
+      { name: 'সয়াবিন তেল', category: 'oil', current: getStock('তেল'), max: 40, threshold: 15, unit: 'লিটার' },
     ]
-  }, [products, batches])
+  }, [backendInventorySample, products, batches, lang])
 
   // Today's 3 Key Tasks
   const completedTasksCount = useMemo(() => {
     let count = 0
-    if (expiryStats.highRiskBatches === 0) count++
-    if (lowStockProducts.length === 0) count++
+    if (displayedExpiringBatches === 0) count++
+    if (displayedLowStockCount === 0) count++
     if (totalCreditUnpaid < 5000) count++
     return count
-  }, [expiryStats, lowStockProducts, totalCreditUnpaid])
+  }, [displayedExpiringBatches, displayedLowStockCount, totalCreditUnpaid])
 
   // Web Speech API Voice Readout for daily tasks
   const handleListenTasks = () => {
@@ -359,8 +430,20 @@ export default function Dashboard() {
     { id: 'month', label: lang === 'bn' ? 'এই মাস' : 'This Month' },
   ]
 
-  // Last 7 days sales for chart
+  // Last 7 days sales for chart (Backend salesTrend first, Dexie fallback only when offline)
   const salesChartData = useMemo(() => {
+    if (backendTrend && backendTrend.trend && backendTrend.trend.length > 0) {
+      return backendTrend.trend.map((pt) => {
+        let label = pt.date
+        try {
+          label = format(new Date(pt.date), 'dd MMM')
+        } catch {
+          label = pt.date
+        }
+        return { date: label, total: Math.round(pt.revenue_bdt) }
+      })
+    }
+
     return Array.from({ length: 7 }, (_, i) => {
       const d = subDays(new Date(), 6 - i)
       const dayStr = format(d, 'yyyy-MM-dd')
@@ -370,7 +453,7 @@ export default function Dashboard() {
         .reduce((sum, s) => sum + (s.totalPrice || s.quantity * (s.unitPrice || 0)), 0)
       return { date: label, total }
     })
-  }, [sales])
+  }, [backendTrend, sales])
 
   return (
     <div className="space-y-6">
@@ -755,8 +838,8 @@ export default function Dashboard() {
                 ১. মেয়াদি পণ্যে ছাড় দিন
               </div>
               <div className="text-[11px] text-red-700/80 mt-0.5">
-                {expiryStats.highRiskBatches > 0
-                  ? `${toBengaliDigits(expiryStats.highRiskBatches)} টি পণ্যে ছাড় দরকার`
+                {displayedExpiringBatches > 0
+                  ? `${toBengaliDigits(displayedExpiringBatches)} টি পণ্যে ছাড় দরকার`
                   : 'সব পণ্যের মেয়াদ নিরাপদ আছে'}
               </div>
             </div>
@@ -775,8 +858,8 @@ export default function Dashboard() {
                 ২. কম মজুদের পণ্য তুলুন
               </div>
               <div className="text-[11px] text-blue-700/80 mt-0.5">
-                {lowStockProducts.length > 0
-                  ? `${toBengaliDigits(lowStockProducts.length)} টি পণ্যের স্টক ফুরিয়ে আসছে`
+                {displayedLowStockCount > 0
+                  ? `${toBengaliDigits(displayedLowStockCount)} টি পণ্যের স্টক ফুরিয়ে আসছে`
                   : 'পর্যাপ্ত মজুদ আছে'}
               </div>
             </div>
@@ -893,7 +976,7 @@ export default function Dashboard() {
                   <StockBar
                     current={item.current}
                     max={item.max}
-                    threshold={15}
+                    threshold={(item as any).threshold || 15}
                     unit={item.unit}
                     showNumbers
                   />
@@ -903,6 +986,92 @@ export default function Dashboard() {
           </div>
         </Card>
       </div>
+
+      {/* 10. Top-Selling Products & AI Reorder Recommendations Preview (Live SQLite Backend) */}
+      {(backendSummary?.top_selling_products?.length || (backendReorders && backendReorders.length > 0)) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {backendSummary?.top_selling_products && backendSummary.top_selling_products.length > 0 && (
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-extrabold text-brand-brown dark:text-brand-cream flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-600" />
+                  <span>{lang === 'bn' ? 'সর্বোচ্চ বিক্রিত পণ্য (লাইভ লেজার)' : 'Top-Selling Products (Live Ledger)'}</span>
+                </h4>
+                <span className="text-xs text-brand-brown/60 dark:text-brand-cream/60">
+                  {toBengaliDigits(backendSummary.reporting_period.days)} দিন
+                </span>
+              </div>
+              <div className="divide-y divide-amber-200/40 dark:divide-amber-900/40">
+                {backendSummary.top_selling_products.slice(0, 5).map((tp) => (
+                  <div key={tp.product_id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-brand-brown dark:text-brand-cream truncate">
+                        {lang === 'bn' ? (tp.product_name_bn || tp.product_name) : tp.product_name}
+                      </div>
+                      <div className="text-[11px] text-brand-brown/60 dark:text-brand-cream/60">
+                        বিক্রি পরিমাণ: {formatNum(tp.quantity_sold)} একক
+                      </div>
+                    </div>
+                    <div className="font-extrabold text-brand-orange shrink-0">
+                      {formatBengaliCurrency(tp.revenue_bdt)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {backendReorders && backendReorders.length > 0 && (
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-extrabold text-brand-brown dark:text-brand-cream flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-brand-orange" />
+                  <span>{lang === 'bn' ? 'চাহিদা পূর্বাভাস ও রিঅর্ডার পরামর্শ' : 'Demand Forecast & Reorder Alerts'}</span>
+                </h4>
+                <Link to="/purchase" className="text-xs font-bold text-brand-orange hover:underline">
+                  বিস্তারিত →
+                </Link>
+              </div>
+              <div className="space-y-2">
+                {backendReorders.filter((r) => r.needs_reorder).slice(0, 4).map((rec) => (
+                  <div
+                    key={rec.product_id}
+                    className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-black/25 border border-amber-200/60 dark:border-amber-900/40 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-brand-brown dark:text-brand-cream truncate">
+                          {lang === 'bn' ? (rec.product_name_bn || rec.product_name) : rec.product_name}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            rec.forecast_method === 'ml_hgb'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-sky-100 text-sky-800'
+                          }`}
+                        >
+                          {rec.forecast_method === 'ml_hgb' ? 'ML' : 'Statistical'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-brand-brown/70 dark:text-brand-cream/70 mt-0.5 truncate">
+                        মজুদ: {formatNum(rec.current_stock)} {rec.unit} • ৭ দিনের চাহিদা: {formatNum(rec.forecast_7d)}
+                      </div>
+                    </div>
+                    <div className="px-2.5 py-1 rounded-lg bg-brand-yellow text-brand-brown font-extrabold shrink-0">
+                      +{formatNum(rec.suggested_reorder_qty)}
+                    </div>
+                  </div>
+                ))}
+                {backendReorders.filter((r) => r.needs_reorder).length === 0 && (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                    সব পণ্যের মজুদ পূর্বাভাসকৃত চাহিদার তুলনায় পর্যাপ্ত রয়েছে।
+                  </p>
+                )}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
 
       {/* Quick Cashier Sale Modal / Bottom Drawer */}
       <QuickSaleModal

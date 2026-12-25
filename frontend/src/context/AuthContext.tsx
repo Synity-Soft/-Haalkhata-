@@ -239,10 +239,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           createdAt: res.user.createdAt || res.user.created_at,
         }
 
-        // Cache locally for offline capability
+        // Cache non-sensitive profile locally for display without storing plaintext password
         const currentUsers = getStoredUsers()
         if (!currentUsers.some((u) => u.username.toLowerCase() === cleanUsername)) {
-          saveStoredUsers([...currentUsers, { ...authUser, password: cleanPassword }])
+          saveStoredUsers([...currentUsers, { ...authUser, password: '' }])
         }
 
         // Select the primary authorized branch from the backend
@@ -322,6 +322,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // 1. Sync with centralized backend (makes account available across all devices and browsers)
     let backendUserId: string | undefined
+    let backendBranches: any[] | undefined
     try {
       const res = await api.authRegister({
         username: cleanUsername,
@@ -348,6 +349,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (res.user?.id) {
           backendUserId = res.user.id
         }
+        if (Array.isArray(res.user?.branches) && res.user.branches.length > 0) {
+          backendBranches = res.user.branches.map((b: any) => ({
+            id: b.outlet_id || b.id,
+            name: b.outlet_name || b.name,
+            outlet_id: b.outlet_id || b.id,
+            outlet_name: b.outlet_name || b.name,
+            outlet_type: b.outlet_type,
+            district: b.district || '',
+            area: b.area || '',
+            role: b.role || 'owner',
+            is_primary: !!b.is_primary,
+          }))
+        }
       }
     } catch (apiErr: any) {
       console.warn('Backend registration failed, saving locally:', apiErr)
@@ -361,14 +375,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const users = getStoredUsers()
     const exists = users.some((u) => u.username.toLowerCase() === cleanUsername)
-    if (exists) {
+    if (exists && !backendUserId) {
       return { success: false, error: 'Username already taken. Please choose another username.' }
     }
 
     const newUser: StoredUser = {
       id: backendUserId || `user-${Date.now()}`,
       username: data.username.trim(),
-      password: cleanPassword,
+      password: backendUserId ? '' : cleanPassword,
       fullName: data.fullName?.trim() || data.username.trim(),
       shopName: data.shopName?.trim() || 'Smart Grocery',
       role: 'Shop Owner',
@@ -376,11 +390,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       address: data.address?.trim() || (data.area && data.district ? `${data.area}, ${data.district}` : ''),
       district: data.district || 'ঢাকা',
       area: data.area || 'ধানমন্ডি',
+      branches: backendBranches,
       createdAt: new Date().toISOString(),
     }
 
-    // Process and add registered store branches to Dexie DB
-    if (data.branches && data.branches.length > 0) {
+    // Seed authorized backend branches (or offline fallback branches) into Dexie DB
+    if (backendBranches && backendBranches.length > 0) {
+      try {
+        const branchRecords: Shop[] = backendBranches.map((b: any) => ({
+          id: b.outlet_id || b.id,
+          name: b.outlet_name || b.name,
+          nameEn: b.outlet_name || b.name,
+          address: [b.area, b.district].filter(Boolean).join(', '),
+          location: [b.area, b.district].filter(Boolean).join(', '),
+          phone: data.phone?.trim() || '',
+          areaType: 'mixed',
+          area: b.area || '',
+          ownerName: newUser.fullName,
+          updatedAt: new Date().toISOString(),
+          deleted: 0,
+        }))
+
+        await Promise.all(branchRecords.map((rec) => db.shops.put(rec)))
+
+        const primaryBranch = backendBranches.find((b: any) => b.is_primary) || backendBranches[0]
+        if (primaryBranch) {
+          localStorage.setItem('hb-selected-shop-id', primaryBranch.outlet_id || primaryBranch.id)
+        }
+      } catch (err) {
+        console.warn('Could not cache backend branches to IndexedDB:', err)
+      }
+    } else if (data.branches && data.branches.length > 0) {
       try {
         const branchRecords: Shop[] = data.branches.map((b, idx) => ({
           id: `shop-${Date.now()}-${idx}`,
@@ -413,7 +453,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    const updatedUsers = [...users, newUser]
+    const updatedUsers = exists
+      ? users.map((u) => (u.username.toLowerCase() === cleanUsername ? newUser : u))
+      : [...users, newUser]
     saveStoredUsers(updatedUsers)
 
     const authUser: AuthUser = {

@@ -212,4 +212,40 @@ describe('Business API Client Methods', () => {
 
     await expect(api.dashboardSummary('OUT999')).rejects.toThrow('API error 404: Outlet not found')
   })
+
+  it('calls Phase 2 transactional & forecasting endpoints correctly', async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, transaction_id: 'TX1', items: [] }),
+    } as any)
+
+    await api.createProduct('OUT-DEMO-OWNER', {
+      product_name: 'Miniket Rice',
+      category: 'Rice and staples',
+      unit: 'kg',
+      selling_price_bdt: 78,
+      purchase_cost_bdt: 68,
+      initial_quantity: 25,
+    })
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/outlets/OUT-DEMO-OWNER/products'),
+      expect.objectContaining({ method: 'POST' })
+    )
+
+    await api.createSale('OUT-DEMO-OWNER', {
+      items: [{ product_id: 'PRD001', quantity: 2 }],
+      payment_method: 'Cash',
+      client_transaction_id: 'CLIENT-TX-1',
+    })
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/outlets/OUT-DEMO-OWNER/sales'),
+      expect.objectContaining({ method: 'POST' })
+    )
+
+    await api.reorderRecommendations('OUT-DEMO-OWNER', { planning_days: 7, safety_stock_days: 3 })
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/outlets/OUT-DEMO-OWNER/reorder-recommendations?planning_days=7&safety_stock_days=3'),
+      expect.any(Object)
+    )
+  })
 })

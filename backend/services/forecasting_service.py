@@ -513,9 +513,12 @@ def generate_reorder_recommendations(
         target_stock = expected_demand + safety_stock
         suggested_qty = max(0, int(math.ceil(target_stock - fc.current_stock)))
 
-        # If already at/below reorder point and expected demand + safety barely rounds to 0, ensure reorder covers deficit
-        if fc.current_stock <= reorder_pt and suggested_qty == 0 and daily_rate > 0:
-            suggested_qty = max(1, int(math.ceil(reorder_pt + safety_stock - fc.current_stock)))
+        # If already at/below reorder point and demand+safety rounds to 0, recommend replenishing to reorder threshold
+        if fc.current_stock <= reorder_pt and suggested_qty == 0:
+            if daily_rate > 0:
+                suggested_qty = max(1, int(math.ceil(reorder_pt + safety_stock - fc.current_stock)))
+            elif fc.current_stock < reorder_pt:
+                suggested_qty = max(1, int(math.ceil(reorder_pt - fc.current_stock)))
 
         needs_reorder = suggested_qty > 0
         if needs_reorder:

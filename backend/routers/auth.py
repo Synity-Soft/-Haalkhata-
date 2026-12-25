@@ -20,7 +20,15 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from backend.database import get_db
-from backend.models import User, Outlet, UserOutlet
+from backend.models import (
+    User,
+    Outlet,
+    UserOutlet,
+    OutletProduct,
+    InventoryBatch,
+    Sale,
+    WastageRecord,
+)
 from backend.security import (
     hash_password,
     verify_and_check_rehash,
@@ -106,6 +114,99 @@ class AuthResult(BaseModel):
 
 # ─── Helper Functions ─────────────────────────────────────────────────────────
 
+def _seed_demo_outlet_inventory_if_empty(db: Session, demo_outlet_id: str, tag: str) -> None:
+    """
+    Populate an isolated demo outlet with starter products, batches, sales, and wastage
+    cloned from reference outlet OUT001 when the demo outlet has no catalog items yet.
+    Preserves strict multi-branch isolation (demo accounts still own only OUT-DEMO-*).
+    """
+    has_products = db.execute(
+        select(OutletProduct.outlet_product_id)
+        .where(OutletProduct.outlet_id == demo_outlet_id)
+        .limit(1)
+    ).scalar_one_or_none()
+    if has_products:
+        return
+
+    ref_outlet = db.execute(select(Outlet).where(Outlet.outlet_id == "OUT001")).scalar_one_or_none()
+    if not ref_outlet:
+        return
+
+    prefix = f"DEMO-{tag}-"
+
+    ref_ops = db.execute(select(OutletProduct).where(OutletProduct.outlet_id == "OUT001")).scalars().all()
+    for op in ref_ops:
+        db.add(OutletProduct(
+            outlet_product_id=f"{prefix}{op.outlet_product_id}"[:32],
+            outlet_id=demo_outlet_id,
+            product_id=op.product_id,
+            selling_price_poisha=op.selling_price_poisha,
+            purchase_cost_poisha=op.purchase_cost_poisha,
+            minimum_stock_level=op.minimum_stock_level,
+            maximum_stock_level=op.maximum_stock_level,
+            reorder_point=op.reorder_point,
+            average_daily_demand=op.average_daily_demand,
+            preferred_supplier_id=op.preferred_supplier_id,
+            is_active=op.is_active,
+        ))
+
+    batch_id_map: Dict[str, str] = {}
+    ref_batches = db.execute(select(InventoryBatch).where(InventoryBatch.outlet_id == "OUT001")).scalars().all()
+    for b in ref_batches:
+        new_bid = f"{prefix}{b.batch_id}"[:32]
+        batch_id_map[b.batch_id] = new_bid
+        db.add(InventoryBatch(
+            batch_id=new_bid,
+            outlet_id=demo_outlet_id,
+            product_id=b.product_id,
+            supplier_id=b.supplier_id,
+            batch_received_date=b.batch_received_date,
+            manufacturing_date=b.manufacturing_date,
+            expiry_date=b.expiry_date,
+            initial_quantity=b.initial_quantity,
+            remaining_quantity=b.remaining_quantity,
+            purchase_cost_per_unit_poisha=b.purchase_cost_per_unit_poisha,
+            selling_price_per_unit_poisha=b.selling_price_per_unit_poisha,
+            storage_condition=b.storage_condition,
+            batch_status=b.batch_status,
+        ))
+    db.flush()
+
+    ref_sales = db.execute(select(Sale).where(Sale.outlet_id == "OUT001")).scalars().all()
+    for s in ref_sales:
+        db.add(Sale(
+            sale_id=f"{prefix}{s.sale_id}"[:32],
+            transaction_id=f"{prefix}{s.transaction_id}"[:32],
+            outlet_id=demo_outlet_id,
+            product_id=s.product_id,
+            batch_id=batch_id_map.get(s.batch_id) if s.batch_id else None,
+            sale_date=s.sale_date,
+            sale_time=s.sale_time,
+            quantity_sold=s.quantity_sold,
+            unit_selling_price_poisha=s.unit_selling_price_poisha,
+            unit_cost_price_poisha=s.unit_cost_price_poisha,
+            discount_percentage=s.discount_percentage,
+            total_sales_poisha=s.total_sales_poisha,
+            payment_method=s.payment_method,
+            customer_segment=s.customer_segment,
+        ))
+
+    ref_wastage = db.execute(select(WastageRecord).where(WastageRecord.outlet_id == "OUT001")).scalars().all()
+    for w in ref_wastage:
+        db.add(WastageRecord(
+            wastage_id=f"{prefix}{w.wastage_id}"[:32],
+            outlet_id=demo_outlet_id,
+            product_id=w.product_id,
+            batch_id=batch_id_map.get(w.batch_id) if w.batch_id else None,
+            wastage_date=w.wastage_date,
+            wasted_quantity=w.wasted_quantity,
+            wastage_reason=w.wastage_reason,
+            unit_cost_poisha=w.unit_cost_poisha,
+            total_wastage_value_poisha=w.total_wastage_value_poisha,
+        ))
+    db.flush()
+
+
 def seed_default_users_if_needed(db: Session):
     """
     Ensure default demo accounts exist on every new deployment.
@@ -113,11 +214,12 @@ def seed_default_users_if_needed(db: Session):
     are strictly mapped to their own demo stores or isolated accounts.
     """
     demo_accounts = [
-        ("admin", "password123", "Shop Owner", "হালখাতা জেনারেল স্টোর"),
-        ("owner", "password123", "Shop Owner", "হালখাতা জেনারেল স্টোর"),
+        ("admin", "password123", "Shop Owner", "হালখাতা জেনারেল স্টোর", "ADM"),
+        ("owner", "password123", "Shop Owner", "হালখাতা জেনারেল স্টোর", "OWN"),
     ]
-    for username, pwd, role, shop in demo_accounts:
+    for username, pwd, role, shop, tag in demo_accounts:
         existing = db.execute(select(User).where(User.username == username)).scalar_one_or_none()
+        demo_outlet_id = f"OUT-DEMO-{username.upper()}"
         if not existing:
             new_user = User(
                 id=f"user-{username}",
@@ -134,7 +236,6 @@ def seed_default_users_if_needed(db: Session):
             db.flush()
 
             # Create an isolated demo outlet for the account if needed
-            demo_outlet_id = f"OUT-DEMO-{username.upper()}"
             demo_outlet = db.execute(select(Outlet).where(Outlet.outlet_id == demo_outlet_id)).scalar_one_or_none()
             if not demo_outlet:
                 demo_outlet = Outlet(
@@ -165,6 +266,8 @@ def seed_default_users_if_needed(db: Session):
                     is_primary=True,
                     created_at=datetime.now(timezone.utc).isoformat(),
                 ))
+
+        _seed_demo_outlet_inventory_if_empty(db, demo_outlet_id, tag)
     db.commit()
 
 

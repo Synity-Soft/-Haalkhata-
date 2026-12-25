@@ -460,6 +460,196 @@ export interface ReorderRecommendationsResponse {
   items: ReorderRecommendationItem[]
 }
 
+// 7. Phase 3 Step 2.2B: Cold-Start Smart Shop Starter Schemas
+export type ColdStartMonetaryInput = number | string
+
+export interface ColdStartRecommendationsRequest {
+  budget_confirmed?: boolean
+  initial_product_budget_bdt?: ColdStartMonetaryInput | null
+  area_type?: string | null
+  business_size?: string | null
+  has_refrigeration?: boolean | null
+  base_coverage_days?: number
+  zone_id?: string | null
+  neighbourhood?: string | null
+}
+
+export interface EditableBudgetSuggestion {
+  business_size: string
+  suggested_product_budget_bdt: number
+  requires_explicit_confirmation: boolean
+  is_editable: boolean
+  scope_notice: string
+  basis: string
+}
+
+export interface ColdStartLocationContext {
+  country: string
+  city: string | null
+  zone_id: string | null
+  zone_name: string | null
+  neighbourhood: string | null
+  geographic_role_only: boolean
+}
+
+export interface ColdStartMatchingProfile {
+  area_type: string
+  business_size: string
+  has_refrigeration: boolean
+  cohort_tier: string
+  target_cell_outlet_count: number | null
+  cohort_outlet_count: number
+  cohort_confidence: string
+  scale_ratio: number
+  fallback_reason: string | null
+}
+
+export interface ColdStartBenchmarkSource {
+  artifact_schema_version: string
+  source_window: string
+  window_isolation_policy: string
+  supplier_constraint_applied: boolean
+}
+
+export interface ColdStartBudgetSummary {
+  budget_confirmed: boolean
+  initial_product_budget_bdt: number
+  initial_product_budget_poisha: number
+  estimated_total_investment_bdt: number
+  estimated_total_investment_poisha: number
+  remaining_budget_bdt: number
+  remaining_budget_poisha: number
+  base_coverage_days: number
+  coverage_days_applied: number
+  budget_adequacy: string
+  total_skus_recommended: number
+  essential_categories_covered: string[]
+  essential_categories_missing: string[]
+  excluded_invalid_cost_count: number
+  excluded_refrigeration_count: number
+  excluded_shelf_life_review_count: number
+  excluded_insufficient_peer_demand_count: number
+}
+
+export interface StarterProductRecommendation {
+  product_id: string
+  product_name: string
+  product_name_bn: string
+  category: string
+  subcategory: string
+  is_essential_item: boolean
+  priority_tier: 'ESSENTIAL_CORE' | 'HIGH_TURNOVER_EXPANSION' | string
+  cohort_outlet_count: number
+  product_stocking_outlet_count: number
+  stocking_penetration_pct: number
+  peer_conditional_daily_velocity: number
+  expected_new_shop_daily_demand: number
+  demand_confidence: 'COHORT_ESTIMATE' | 'INSUFFICIENT_PEER_DEMAND_FALLBACK' | string
+  score: number
+  suggested_coverage_days: number
+  recommended_initial_qty: number
+  unit: string
+  estimated_unit_cost_bdt: number
+  estimated_total_cost_bdt: number
+  estimated_unit_cost_poisha: number
+  estimated_total_cost_poisha: number
+  perishable_status: string
+  typical_shelf_life_days: number
+  storage_type: string
+  storage_warning: string | null
+  explanation: string
+  data_provenance: string
+}
+
+export interface ColdStartManualReviewItem {
+  product_id: string
+  product_name: string
+  product_name_bn: string
+  category: string
+  subcategory: string
+  perishable_status: string
+  typical_shelf_life_days: number | null
+  storage_type: string
+  exclusion_code: string
+  reason: string
+}
+
+export interface ColdStartRecommendationsResponse {
+  success: boolean
+  outlet_id: string
+  outlet_name: string
+  snapshot_id: string
+  snapshot_expires_at: string
+  recommendation_token: string
+  editable_budget_suggestion: EditableBudgetSuggestion
+  location_context: ColdStartLocationContext
+  matching_profile: ColdStartMatchingProfile
+  benchmark_source: ColdStartBenchmarkSource
+  budget_summary: ColdStartBudgetSummary
+  items: StarterProductRecommendation[]
+  manual_review_items: ColdStartManualReviewItem[]
+  warnings: string[]
+  data_provenance: string
+  seasonal_uplift_applied: boolean
+  budget_scope_notice: string
+  provenance_notice: string
+}
+
+export interface StarterAssortmentApplyItem {
+  product_id: string
+  recommended_qty: number
+  unit_cost_bdt?: ColdStartMonetaryInput | null
+  selling_price_bdt?: ColdStartMonetaryInput | null
+  received_qty?: number
+  batch_received_date?: string | null
+  expiry_date?: string | null
+}
+
+export interface StarterAssortmentApplyRequest {
+  recommendation_token: string
+  idempotency_key: string
+  budget_confirmed: boolean
+  initial_product_budget_bdt?: ColdStartMonetaryInput | null
+  confirm_stock_received?: boolean
+  items: StarterAssortmentApplyItem[]
+}
+
+export interface AppliedProductSummary {
+  product_id: string
+  outlet_product_id: string
+  product_name: string
+  recommended_qty: number
+  unit_cost_bdt: number
+  selling_price_bdt: number
+  purchase_cost_poisha: number
+  selling_price_poisha: number
+  average_daily_demand: number
+  available_stock: number
+  batch_id?: string | null
+  created_catalog_entry: boolean
+}
+
+export interface StarterAssortmentApplyResponse {
+  success: boolean
+  idempotent_replay: boolean
+  outlet_id: string
+  user_id: string
+  snapshot_id: string
+  idempotency_key: string
+  confirmed_initial_budget_bdt: number
+  confirmed_initial_budget_poisha: number
+  total_allocated_cost_bdt: number
+  total_allocated_cost_poisha: number
+  confirm_stock_received: boolean
+  created_products_count: number
+  existing_products_skipped_count: number
+  created_batches_count: number
+  onboarding_completed: boolean
+  onboarding_status: string
+  warnings: string[]
+  items: AppliedProductSummary[]
+}
+
 // ─── API Client Methods ─────────────────────────────────────────────────────
 
 export const api = {
@@ -627,6 +817,26 @@ export const api = {
     return request<any>('/api/auth/onboarding/complete', {
       method: 'POST',
     })
+  },
+
+  coldStartRecommendations: (outletId: string, data: ColdStartRecommendationsRequest) => {
+    return request<ColdStartRecommendationsResponse>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/cold-start-recommendations`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    )
+  },
+
+  applyStarterAssortment: (outletId: string, data: StarterAssortmentApplyRequest) => {
+    return request<StarterAssortmentApplyResponse>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/starter-assortment/apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    )
   },
 
   authProfile: () => {

@@ -12,6 +12,7 @@ from backend.routers.expiry import router as expiry_router
 from backend.routers.reports import router as reports_router
 from backend.routers.auth import router as auth_router
 from backend.routers.ai import router as ai_router
+from backend.routers.cold_start import router as cold_start_router
 
 __all__ = [
     "health_router",
@@ -24,4 +25,5 @@ __all__ = [
     "reports_router",
     "auth_router",
     "ai_router",
+    "cold_start_router",
 ]

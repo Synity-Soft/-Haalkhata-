@@ -41,6 +41,7 @@ from backend.locations import (
     BENCHMARK_AREA_TYPES,
     VALID_BUSINESS_SIZES,
     resolve_dhaka_zone,
+    validate_zone_neighbourhood,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -279,7 +280,7 @@ def get_editable_budget_suggestion(business_size: str) -> EditableBudgetSuggesti
     )
 
 
-_ARTIFACT_CACHE: Dict[Path, Dict[str, Any]] = {}
+_ARTIFACT_CACHE: Dict[Tuple[Path, Optional[Path]], Dict[str, Any]] = {}
 
 
 def load_benchmark_artifact(
@@ -287,30 +288,64 @@ def load_benchmark_artifact(
     manifest_path: Optional[Path] = DEFAULT_MANIFEST_PATH,
     use_cache: bool = True,
 ) -> Dict[str, Any]:
-    """Load and optionally SHA-256 verify the precomputed 365-day benchmark artifact."""
-    resolved = artifact_path.resolve()
-    if use_cache and resolved in _ARTIFACT_CACHE:
-        return _ARTIFACT_CACHE[resolved]
+    """
+    Load and verify the precomputed 365-day benchmark artifact.
+    When manifest_path is supplied (non-None), verification fails closed on
+    missing manifest, invalid JSON, missing/malformed SHA-256, or digest mismatch.
+    """
+    resolved_artifact = artifact_path.resolve()
+    resolved_manifest = manifest_path.resolve() if manifest_path is not None else None
+    cache_key = (resolved_artifact, resolved_manifest)
 
-    if not resolved.is_file():
-        raise BenchmarkArtifactError(f"Benchmark artifact not found at {resolved}")
+    if use_cache and cache_key in _ARTIFACT_CACHE:
+        return _ARTIFACT_CACHE[cache_key]
 
-    raw_text = resolved.read_text(encoding="utf-8")
-    if manifest_path is not None and manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        actual_file_sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-        expected_sha = manifest.get("artifact_file_sha256")
-        if expected_sha and actual_file_sha != expected_sha:
+    if not resolved_artifact.is_file():
+        raise BenchmarkArtifactError(f"Benchmark artifact not found at {resolved_artifact}")
+
+    raw_text = resolved_artifact.read_text(encoding="utf-8")
+
+    if resolved_manifest is not None:
+        if not resolved_manifest.is_file():
             raise BenchmarkArtifactError(
-                f"Benchmark artifact checksum mismatch: expected {expected_sha}, got {actual_file_sha}"
+                f"Benchmark manifest not found at {resolved_manifest}"
+            )
+        try:
+            manifest = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            raise BenchmarkArtifactError(
+                f"Invalid benchmark manifest JSON at {resolved_manifest}: {exc}"
+            ) from exc
+
+        if not isinstance(manifest, dict):
+            raise BenchmarkArtifactError("Benchmark manifest root must be a JSON object.")
+
+        expected_sha = manifest.get("artifact_file_sha256")
+        if (
+            not isinstance(expected_sha, str)
+            or len(expected_sha.strip()) != 64
+            or any(ch not in "0123456789abcdefABCDEF" for ch in expected_sha.strip())
+        ):
+            raise BenchmarkArtifactError(
+                "Benchmark manifest missing valid 64-char hex artifact_file_sha256."
             )
 
-    artifact = json.loads(raw_text)
+        actual_file_sha = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+        if actual_file_sha != expected_sha.strip().lower():
+            raise BenchmarkArtifactError(
+                f"Benchmark artifact checksum mismatch: expected {expected_sha.strip().lower()}, got {actual_file_sha}"
+            )
+
+    try:
+        artifact = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise BenchmarkArtifactError(f"Invalid benchmark artifact JSON at {resolved_artifact}: {exc}") from exc
+
     if artifact.get("metadata", {}).get("calendar_days") != 365:
         raise BenchmarkArtifactError("Invalid benchmark artifact: expected exclusive 365-day calendar window.")
 
     if use_cache:
-        _ARTIFACT_CACHE[resolved] = artifact
+        _ARTIFACT_CACHE[cache_key] = artifact
     return artifact
 
 
@@ -486,34 +521,9 @@ def _run_two_pass_allocation(
         covered_core = set()
         spent = 0
 
-        # Stage 1A: Cover core staple categories breadth-first (1 top affordable SKU per core category)
+        # Stage 1A: Cover core staple categories breadth-first (score-first, 1 SKU per category)
         for cat in available_core_cats:
             cat_cands = [c for c in essentials if c["category"] == cat]
-            if force_unit:
-                # When tightly constrained, consider cheapest first among top-ranked viable staples
-                cat_cands = sorted(cat_cands, key=lambda x: (-x["score"], x["cost_poisha"], x["product_id"]))
-                # Actually in extreme micro budget, try highest score if affordable, else cheapest affordable
-                affordable = [
-                    c for c in cat_cands
-                    if subcat_counts.get(c["subcategory"], 0) < PASS_1_MAX_PER_SUBCATEGORY
-                    and spent + _compute_item_qty(c, coverage_days, q_cap, True)[1] * c["cost_poisha"] <= budget_poisha
-                ]
-                if not affordable:
-                    continue
-                chosen = max(affordable, key=lambda x: x["score"])
-                # Check if picking cheapest helps preserve cash for subsequent core categories
-                eff_cov, qty = _compute_item_qty(chosen, coverage_days, q_cap, True)
-                line_cost = qty * chosen["cost_poisha"]
-                if spent + line_cost > budget_poisha:
-                    continue
-                # If remaining budget after picking top score would starve later categories while a cheaper option fits all
-                selected.append((chosen, eff_cov, qty, "ESSENTIAL_CORE"))
-                selected_ids.add(chosen["product_id"])
-                subcat_counts[chosen["subcategory"]] = subcat_counts.get(chosen["subcategory"], 0) + 1
-                covered_core.add(cat)
-                spent += line_cost
-                continue
-
             for c in cat_cands:
                 if len(selected) >= max_skus:
                     break
@@ -529,39 +539,40 @@ def _run_two_pass_allocation(
                     spent += line_cost
                     break
 
-        # If force_unit failed to cover all core categories via score-first, retry pure utility-per-cost greedy
-        if force_unit and len(covered_core) < len(available_core_cats):
+        # Cheapest-essential category recovery at the SAME coverage level before compressing further
+        if len(covered_core) < len(available_core_cats):
             greedy_sel: List[Tuple[Dict[str, Any], int, int, str]] = []
             greedy_ids = set()
             greedy_subcats: Dict[str, int] = {}
             greedy_core = set()
             greedy_spent = 0
-            # Sort categories by cheapest available item ascending so cheaper staples aren't starved,
-            # or pick cheapest eligible SKU per core category weighted by score
+
             cat_cheapest = []
             for cat in available_core_cats:
                 cands = [c for c in essentials if c["category"] == cat]
-                if cands:
-                    best_cheap = min(cands, key=lambda x: (x["cost_poisha"], -x["score"], x["product_id"]))
-                    cat_cheapest.append((best_cheap["cost_poisha"], -best_cheap["score"], cat, cands))
+                priced_cands = []
+                for c in cands:
+                    eff_cov, qty = _compute_item_qty(c, coverage_days, q_cap, force_unit)
+                    priced_cands.append((qty * c["cost_poisha"], -c["score"], c["product_id"], c, eff_cov, qty))
+                if priced_cands:
+                    priced_cands.sort()
+                    cat_cheapest.append((priced_cands[0][0], priced_cands[0][1], cat, priced_cands))
             cat_cheapest.sort()
-            for _, _, cat, cands in cat_cheapest:
-                # Pick highest score among affordable that fits budget
-                affordable = [
-                    c for c in cands
-                    if greedy_subcats.get(c["subcategory"], 0) < PASS_1_MAX_PER_SUBCATEGORY
-                    and greedy_spent + _compute_item_qty(c, coverage_days, q_cap, True)[1] * c["cost_poisha"] <= budget_poisha
-                ]
-                if not affordable:
-                    continue
-                chosen = min(affordable, key=lambda x: (x["cost_poisha"], -x["score"], x["product_id"]))
-                eff_cov, qty = _compute_item_qty(chosen, coverage_days, q_cap, True)
-                line_cost = qty * chosen["cost_poisha"]
-                greedy_sel.append((chosen, eff_cov, qty, "ESSENTIAL_CORE"))
-                greedy_ids.add(chosen["product_id"])
-                greedy_subcats[chosen["subcategory"]] = greedy_subcats.get(chosen["subcategory"], 0) + 1
-                greedy_core.add(cat)
-                greedy_spent += line_cost
+
+            for _, _, cat, priced_cands in cat_cheapest:
+                if len(greedy_sel) >= max_skus:
+                    break
+                for line_cost, _, _, chosen, eff_cov, qty in priced_cands:
+                    if greedy_subcats.get(chosen["subcategory"], 0) >= PASS_1_MAX_PER_SUBCATEGORY:
+                        continue
+                    if greedy_spent + line_cost <= budget_poisha:
+                        greedy_sel.append((chosen, eff_cov, qty, "ESSENTIAL_CORE"))
+                        greedy_ids.add(chosen["product_id"])
+                        greedy_subcats[chosen["subcategory"]] = greedy_subcats.get(chosen["subcategory"], 0) + 1
+                        greedy_core.add(cat)
+                        greedy_spent += line_cost
+                        break
+
             if len(greedy_core) > len(covered_core):
                 selected, selected_ids, subcat_counts, covered_core, spent = (
                     greedy_sel,
@@ -571,23 +582,26 @@ def _run_two_pass_allocation(
                     greedy_spent,
                 )
 
-        # Stage 1B: Fill remaining Pass 1 essentials (max 1 per subcategory)
-        for c in essentials:
-            if len(selected) >= max_skus:
-                break
-            if c["product_id"] in selected_ids:
-                continue
-            if subcat_counts.get(c["subcategory"], 0) >= PASS_1_MAX_PER_SUBCATEGORY:
-                continue
-            eff_cov, qty = _compute_item_qty(c, coverage_days, q_cap, force_unit)
-            line_cost = qty * c["cost_poisha"]
-            if spent + line_cost <= budget_poisha:
-                selected.append((c, eff_cov, qty, "ESSENTIAL_CORE"))
-                selected_ids.add(c["product_id"])
-                subcat_counts[c["subcategory"]] = subcat_counts.get(c["subcategory"], 0) + 1
-                if c["category"] in CORE_ESSENTIAL_CATEGORIES:
-                    covered_core.add(c["category"])
-                spent += line_cost
+        # Stage 1B: Secondary peer-validated essential subcategories run ONLY when all core
+        # essential categories are covered; zero/insufficient-peer fallback SKUs are reserved
+        # strictly for Stage 1A core-category safety nets (F2 / F5.B).
+        if len(covered_core) == len(available_core_cats):
+            for c in essentials:
+                if len(selected) >= max_skus:
+                    break
+                if c["product_id"] in selected_ids:
+                    continue
+                if c["demand_confidence"] != "COHORT_ESTIMATE":
+                    continue
+                if subcat_counts.get(c["subcategory"], 0) >= PASS_1_MAX_PER_SUBCATEGORY:
+                    continue
+                eff_cov, qty = _compute_item_qty(c, coverage_days, q_cap, force_unit)
+                line_cost = qty * c["cost_poisha"]
+                if spent + line_cost <= budget_poisha:
+                    selected.append((c, eff_cov, qty, "ESSENTIAL_CORE"))
+                    selected_ids.add(c["product_id"])
+                    subcat_counts[c["subcategory"]] = subcat_counts.get(c["subcategory"], 0) + 1
+                    spent += line_cost
 
         return {
             "selected": selected,
@@ -599,9 +613,9 @@ def _run_two_pass_allocation(
             "force_unit": force_unit,
         }
 
-    # Build compression ladder from base_coverage_days down through 3, 2, 1, plus unit-qty mode
+    # Build compression ladder from base_coverage_days down through 5, 3, 2, 1, plus unit-qty mode (D1 / F5.A)
     ladder: List[Tuple[int, bool]] = [(base_coverage_days, False)]
-    for step in (3, 2, 1):
+    for step in (5, 3, 2, 1):
         if step < base_coverage_days:
             ladder.append((step, False))
     ladder.append((1, True))
@@ -639,12 +653,14 @@ def _run_two_pass_allocation(
     missing_core = [cat for cat in available_core_cats if cat not in covered_core]
 
     # Pass 2: High-turnover expansion (max 2 cumulative per subcategory) runs only when
-    # all available core essential categories are covered. Exclude 0-peer-stocking SKUs
-    # (zero-demand essential fallbacks belong only in Pass 1 core coverage).
+    # all available core essential categories are covered. Restrict expansion to
+    # peer-validated COHORT_ESTIMATE SKUs (n_stock >= 3 and unconditional > 0) so
+    # insufficient-peer fallback items only act as Pass 1 essential safety nets (F5.B).
     if not missing_core:
         pass2_pool = [
             c for c in ranked_candidates
-            if c["product_id"] not in selected_ids and c["product_stocking_outlet_count"] > 0
+            if c["product_id"] not in selected_ids
+            and c["demand_confidence"] == "COHORT_ESTIMATE"
         ]
         pass2_pool.sort(key=lambda x: (-x["score"], x["cost_poisha"], x["product_id"]))
         for c in pass2_pool:
@@ -713,14 +729,22 @@ def generate_cold_start_recommendations(
         request.initial_product_budget_bdt, request.budget_confirmed, canonical_size
     )
 
-    # Geographic context ONLY (L1) — never passed to _resolve_cohort or scoring/sizing
-    resolved_zone_id, resolved_zone_name = resolve_dhaka_zone(request.zone_id)
+    # Geographic context ONLY (L1) — validated cleanly into ColdStartValidationError (F4),
+    # never passed to _resolve_cohort or scoring/sizing.
+    try:
+        resolved_zone_id, resolved_zone_name = resolve_dhaka_zone(request.zone_id)
+        validated_neighbourhood = validate_zone_neighbourhood(
+            resolved_zone_id, request.neighbourhood
+        )
+    except ValueError as exc:
+        raise ColdStartValidationError(str(exc)) from exc
+
     location_context = {
         "country": "Bangladesh",
         "city": "Dhaka" if resolved_zone_id else None,
         "zone_id": resolved_zone_id,
         "zone_name": resolved_zone_name,
-        "neighbourhood": request.neighbourhood.strip() if request.neighbourhood else None,
+        "neighbourhood": validated_neighbourhood,
         "geographic_role_only": True,
     }
 
@@ -840,8 +864,19 @@ def generate_cold_start_recommendations(
             }
         )
 
-    # Formula A scoring using peer conditional_daily_velocity (never unconditional demand)
-    p90_vel = _deterministic_p90([c["conditional_daily_velocity"] for c in raw_eligible])
+    # Formula A scoring using peer conditional_daily_velocity (never unconditional demand).
+    # Compute p90_vel over peer-validated COHORT_ESTIMATE SKUs so insufficient-demand fallback
+    # essentials (0.0 or n_stock < 3 outliers) do not distort the p90 normalizer (F5.C).
+    cohort_est_velocities = [
+        c["conditional_daily_velocity"]
+        for c in raw_eligible
+        if c["demand_confidence"] == "COHORT_ESTIMATE"
+    ]
+    p90_vel = _deterministic_p90(
+        cohort_est_velocities
+        if cohort_est_velocities
+        else [c["conditional_daily_velocity"] for c in raw_eligible]
+    )
     for c in raw_eligible:
         norm_vel = min(1.0, c["conditional_daily_velocity"] / p90_vel) if p90_vel > 0.0 else 0.0
         ess = 1.0 if c["is_essential_item"] else 0.0
@@ -865,14 +900,15 @@ def generate_cold_start_recommendations(
         unit_cost_poisha = c["cost_poisha"]
         total_cost_poisha = qty * unit_cost_poisha
 
-        storage_warning: Optional[str] = None
+        warning_parts: List[str] = []
+        if c["storage_type"] == "Chilled":
+            warning_parts.append("Chilled storage required (verified refrigeration available)")
         if c["perishable_status"] == "Perishable" and eff_cov < request.base_coverage_days:
-            storage_warning = (
+            warning_parts.append(
                 f"Perishable ({c['typical_shelf_life_days']}d shelf life) — opening coverage capped at "
-                f"{eff_cov} day(s) (< 50% shelf life)."
+                f"{eff_cov} day(s) (< 50% shelf life)"
             )
-        elif c["storage_type"] == "Chilled":
-            storage_warning = "Chilled storage required (verified refrigeration available)."
+        storage_warning: Optional[str] = "; ".join(warning_parts) + "." if warning_parts else None
 
         if c["demand_confidence"] == "INSUFFICIENT_PEER_DEMAND_FALLBACK":
             expl = (

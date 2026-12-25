@@ -49,6 +49,7 @@ from backend.routers import (
     reports_router,
     auth_router,
     ai_router,
+    cold_start_router,
 )
 from ml.inference.prediction_service import get_prediction_service
 from ml.api.schemas import RootResponse
@@ -223,6 +224,7 @@ app.include_router(reports_router)
 app.include_router(auth_router, prefix="/api")
 app.include_router(ai_router, prefix="/api")
 app.include_router(ai_router)  # Route alias: permits both /api/ai/chat and /ai/chat
+app.include_router(cold_start_router)
 
 
 

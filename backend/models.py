@@ -19,6 +19,7 @@ from sqlalchemy import (
     Float,
     Boolean,
     Date,
+    Text,
     ForeignKey,
     UniqueConstraint,
     Index,
@@ -377,4 +378,32 @@ class UserOutlet(Base):
 
     def __repr__(self) -> str:
         return f"<UserOutlet(user='{self.user_id}', outlet='{self.outlet_id}', role='{self.role}')>"
+
+
+class StarterAssortmentApplication(Base):
+    """
+    Durable idempotency and audit ledger for Phase 3 starter-assortment applications.
+    Guarantees per-outlet idempotent replay bound to user_id, request_hash, and snapshot_id.
+    """
+    __tablename__ = "starter_assortment_applications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    outlet_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("outlets.outlet_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    response_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+    completed_at: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("outlet_id", "idempotency_key", name="uq_starter_app_outlet_idem"),
+        UniqueConstraint("outlet_id", "snapshot_id", name="uq_starter_app_outlet_snapshot"),
+    )
 

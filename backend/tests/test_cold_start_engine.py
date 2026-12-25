@@ -634,10 +634,11 @@ class TestColdStartEngineAndArtifact(unittest.TestCase):
         self.assertTrue(sugg.requires_explicit_confirmation)
         self.assertIn("NOT represent total business startup cost", BUDGET_SCOPE_NOTICE)
 
+        # Use Small @ 500 BDT where 5d staples exceed 500 BDT, forcing coverage compression
         tight = generate_cold_start_recommendations(
             ColdStartRequest(
                 area_type="Lower-income / dense urban residential",
-                business_size="Micro",
+                business_size="Small",
                 has_refrigeration=False,
                 initial_product_budget_bdt=500.0,
                 budget_confirmed=True,
@@ -731,6 +732,440 @@ class TestColdStartEngineAndArtifact(unittest.TestCase):
         self.assertEqual(res.data_provenance, "synthetic_benchmark_cohort")
         self.assertFalse(res.seasonal_uplift_applied)
         self.assertTrue(all(i.data_provenance == "synthetic_benchmark_cohort" for i in res.items))
+
+    # -------------------------------------------------------------------------
+    # F1 Remediation Tests: Fail-Closed Manifest Verification & Cache Isolation
+    # -------------------------------------------------------------------------
+
+    def test_f1_missing_invalid_empty_manifest_and_cache_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            art_copy = tmp_path / "art.json"
+            man_valid = tmp_path / "valid.manifest.json"
+            man_missing = tmp_path / "does_not_exist.manifest.json"
+            man_bad_json = tmp_path / "bad_json.manifest.json"
+            man_no_sha = tmp_path / "no_sha.manifest.json"
+            man_wrong_sha = tmp_path / "wrong_sha.manifest.json"
+
+            art_copy.write_bytes(DEFAULT_ARTIFACT_PATH.read_bytes())
+            man_valid.write_bytes(DEFAULT_MANIFEST_PATH.read_bytes())
+            man_bad_json.write_text("{not valid json", encoding="utf-8")
+
+            valid_data = json.loads(DEFAULT_MANIFEST_PATH.read_text(encoding="utf-8"))
+            no_sha_data = dict(valid_data)
+            no_sha_data.pop("artifact_file_sha256", None)
+            man_no_sha.write_text(json.dumps(no_sha_data), encoding="utf-8")
+
+            wrong_sha_data = dict(valid_data)
+            wrong_sha_data["artifact_file_sha256"] = "0" * 64
+            man_wrong_sha.write_text(json.dumps(wrong_sha_data), encoding="utf-8")
+
+            # Cache with valid manifest first
+            loaded = load_benchmark_artifact(art_copy, man_valid, use_cache=True)
+            self.assertEqual(loaded["metadata"]["calendar_days"], 365)
+
+            # Same art_copy + different manifests MUST NOT hit cached man_valid entry
+            with self.assertRaisesRegex(BenchmarkArtifactError, "manifest not found"):
+                load_benchmark_artifact(art_copy, man_missing, use_cache=True)
+            with self.assertRaisesRegex(BenchmarkArtifactError, "Invalid benchmark manifest JSON"):
+                load_benchmark_artifact(art_copy, man_bad_json, use_cache=True)
+            with self.assertRaisesRegex(BenchmarkArtifactError, "missing valid 64-char hex"):
+                load_benchmark_artifact(art_copy, man_no_sha, use_cache=True)
+            with self.assertRaisesRegex(BenchmarkArtifactError, "checksum mismatch"):
+                load_benchmark_artifact(art_copy, man_wrong_sha, use_cache=True)
+
+            # Explicit manifest_path=None skips manifest validation cleanly
+            unverified = load_benchmark_artifact(art_copy, None, use_cache=True)
+            self.assertEqual(unverified["metadata"]["calendar_days"], 365)
+
+    # -------------------------------------------------------------------------
+    # F2 Remediation Tests: Cheapest Recovery, Borderline 800-1000 & Stage 1B
+    # -------------------------------------------------------------------------
+
+    def test_f2_borderline_800_1000_and_incomplete_essential_basket_no_stage1b_leak(self):
+        artifact = load_benchmark_artifact()
+        for bdt in (800.0, 900.0, 1000.0):
+            res = generate_cold_start_recommendations(
+                ColdStartRequest(
+                    area_type="Middle-income residential",
+                    business_size="Small",
+                    has_refrigeration=True,
+                    initial_product_budget_bdt=bdt,
+                    budget_confirmed=True,
+                    base_coverage_days=5,
+                ),
+                artifact=artifact,
+            )
+            self.assertEqual(res.budget_summary["budget_adequacy"], "ADEQUATE")
+            self.assertEqual(res.budget_summary["coverage_days_applied"], 5)
+            self.assertEqual(res.budget_summary["essential_categories_missing"], [])
+            self.assertLessEqual(
+                res.budget_summary["estimated_total_investment_poisha"],
+                int(round(bdt * 100)),
+            )
+
+        # Synthetic trap:
+        # 1) Rice has pricey high-score SKU (500 BDT/u -> 2500 at 5d) and cheap SKU (20 BDT/u -> 100 at 5d).
+        # 2) Cooking oil costs 200 BDT/u (1000 at 5d; 200 at 1d), other 4 core staples cost 20 BDT/u.
+        # 3) Sugar (secondary subcategory in "Sugar and salt") costs 30 BDT/u.
+        # With budget=200 BDT (20000 poisha), cheapest 1d Oil=200 + others=80 > 200 so Oil stays missing!
+        # Stage 1B MUST NOT buy Sugar while Cooking oil is still missing.
+        catalog, stats = _standard_core_catalog_and_stats()
+        catalog["P_ESS_1"]["average_cost_price_poisha"] = 50000  # High-score pricey Rice
+        stats["P_ESS_1"]["conditional_daily_velocity"] = 5.0
+        catalog["P_RICE_CHEAP"] = _make_mini_product(
+            "P_RICE_CHEAP", category="Rice and grains", subcategory="Rice", cost_poisha=2000, is_essential=True
+        )
+        stats["P_RICE_CHEAP"] = {
+            "product_stocking_outlet_count": 5,
+            "stocking_penetration": 0.6,
+            "conditional_daily_velocity": 1.0,
+            "unconditional_daily_demand_estimate": 1.0,
+        }
+        catalog["P_ESS_3"]["average_cost_price_poisha"] = 20000  # Cooking oil = 200 BDT
+        for pid in ("P_ESS_2", "P_ESS_4", "P_ESS_5", "P_ESS_6"):
+            catalog[pid]["average_cost_price_poisha"] = 2000
+        catalog["P_SUGAR_SEC"] = _make_mini_product(
+            "P_SUGAR_SEC", category="Sugar and salt", subcategory="Sugar", cost_poisha=3000, is_essential=True
+        )
+        stats["P_SUGAR_SEC"] = {
+            "product_stocking_outlet_count": 5,
+            "stocking_penetration": 0.9,
+            "conditional_daily_velocity": 1.0,
+            "unconditional_daily_demand_estimate": 1.0,
+        }
+        mini = _make_mini_artifact(catalog, stats, cell_n=5)
+
+        # Budget = 1550 BDT: 5d cheapest staples cost 1500 BDT (score-first picks 2500 BDT Rice -> fails),
+        # so cheapest-essential recovery MUST recover all 6 core categories at full 5d coverage!
+        recovered = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=1550.0,
+                budget_confirmed=True,
+                base_coverage_days=5,
+            ),
+            artifact=mini,
+        )
+        self.assertEqual(recovered.budget_summary["budget_adequacy"], "ADEQUATE")
+        self.assertEqual(recovered.budget_summary["coverage_days_applied"], 5)
+        self.assertIn("P_RICE_CHEAP", {i.product_id for i in recovered.items})
+
+        # Budget = 150 BDT: Oil (200 BDT) is unaffordable -> INCOMPLETE_ESSENTIAL_BASKET
+        # Sugar (30 BDT) MUST NOT be purchased in Stage 1B while Cooking oil is missing!
+        incomplete = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=150.0,
+                budget_confirmed=True,
+                base_coverage_days=5,
+            ),
+            artifact=mini,
+        )
+        self.assertEqual(incomplete.budget_summary["budget_adequacy"], "INCOMPLETE_ESSENTIAL_BASKET")
+        self.assertIn("Cooking oil", incomplete.budget_summary["essential_categories_missing"])
+        self.assertNotIn("P_SUGAR_SEC", {i.product_id for i in incomplete.items})
+        self.assertLessEqual(incomplete.budget_summary["estimated_total_investment_poisha"], 15000)
+
+    # -------------------------------------------------------------------------
+    # F3 Remediation Tests: Builder Rejections, Tier 2 Scaling, Chilled & Bounds
+    # -------------------------------------------------------------------------
+
+    def _write_valid_mini_csv_dir(self, ds_dir: Path) -> None:
+        ds_dir.mkdir(exist_ok=True)
+        with (ds_dir / "outlets.csv").open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["outlet_id", "outlet_name", "outlet_type", "business_size", "area_type", "has_refrigeration"])
+            for i in range(1, 201):
+                w.writerow([f"OUT{i:03d}", f"Shop {i}", "Grocery shop", "Small", BENCHMARK_AREA_TYPES[0], "True"])
+        with (ds_dir / "products.csv").open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow([
+                "product_id", "product_name", "product_name_bn", "category", "subcategory",
+                "unit", "package_size", "perishable_status", "typical_shelf_life_days",
+                "storage_type", "average_cost_price_bdt", "average_selling_price_bdt", "is_essential_item",
+            ])
+            w.writerow([
+                "PRD001", "Rice", "চাল", "Rice and grains", "Rice",
+                "kg", "1 kg", "Non-perishable", "365", "Ambient", "60.0", "75.0", "True",
+            ])
+        with (ds_dir / "outlet_products.csv").open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["outlet_product_id", "outlet_id", "product_id", "purchase_cost_bdt", "is_active"])
+            w.writerow(["OP1", "OUT001", "PRD001", "60.0", "True"])
+        with (ds_dir / "sales.csv").open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["sale_id", "outlet_id", "product_id", "sale_date", "quantity_sold"])
+            start = date(2025, 11, 16)
+            for d_idx in range(365):
+                dt = (start + timedelta(days=d_idx)).isoformat()
+                w.writerow([f"S{d_idx+1}", "OUT001", "PRD001", dt, 1])
+
+    def test_f3_builder_rejects_invalid_inputs(self):
+        # 1) Missing CSV
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                build_cold_start_benchmark(Path(tmp), None, None)
+
+        # 2) Non-benchmark outlet OUT201
+        with tempfile.TemporaryDirectory() as tmp:
+            ds = Path(tmp) / "ds"
+            self._write_valid_mini_csv_dir(ds)
+            with (ds / "outlets.csv").open("a", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerow(["OUT201", "Extra", "Grocery shop", "Small", BENCHMARK_AREA_TYPES[0], "True"])
+            with self.assertRaisesRegex(ValueError, "Invalid benchmark outlet_id"):
+                build_cold_start_benchmark(ds, None, None)
+
+        # 3) Out-of-window sale_date (e.g. 2026-11-16)
+        with tempfile.TemporaryDirectory() as tmp:
+            ds = Path(tmp) / "ds"
+            self._write_valid_mini_csv_dir(ds)
+            with (ds / "sales.csv").open("a", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerow(["SX", "OUT001", "PRD001", "2026-11-16", 1])
+            with self.assertRaisesRegex(ValueError, "outside approved 365-day window"):
+                build_cold_start_benchmark(ds, None, None)
+
+        # 4) Zero or negative quantity_sold
+        for bad_qty in (0, -2):
+            with tempfile.TemporaryDirectory() as tmp:
+                ds = Path(tmp) / "ds"
+                self._write_valid_mini_csv_dir(ds)
+                with (ds / "sales.csv").open("a", encoding="utf-8", newline="") as fh:
+                    csv.writer(fh).writerow(["SZ", "OUT001", "PRD001", "2025-12-01", bad_qty])
+                with self.assertRaisesRegex(ValueError, "Non-positive quantity_sold"):
+                    build_cold_start_benchmark(ds, None, None)
+
+        # 5) Sale for unstocked (outlet, product) pair
+        with tempfile.TemporaryDirectory() as tmp:
+            ds = Path(tmp) / "ds"
+            self._write_valid_mini_csv_dir(ds)
+            with (ds / "sales.csv").open("a", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerow(["SU", "OUT002", "PRD001", "2025-12-01", 1])
+            with self.assertRaisesRegex(ValueError, "Sale for unstocked pair"):
+                build_cold_start_benchmark(ds, None, None)
+
+    def test_f3_tier2_scale_ratio_clamping_and_zero_cogs_guard(self):
+        catalog, stats = _standard_core_catalog_and_stats()
+        # Verify exact scaling: area_cogs=10000, size_cogs=25000 -> r_scale = 2.5
+        mini_25 = _make_mini_artifact(catalog, stats, cell_n=2, area_n=10, area_cogs=10000.0, size_cogs=25000.0)
+        res_25 = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=50000,
+                budget_confirmed=True,
+            ),
+            artifact=mini_25,
+        )
+        self.assertEqual(res_25.matching_profile["cohort_tier"], "TIER_2_AREA_SCALED")
+        self.assertAlmostEqual(res_25.matching_profile["scale_ratio"], 2.5)
+        self.assertAlmostEqual(res_25.items[0].peer_conditional_daily_velocity, 2.5)
+        self.assertAlmostEqual(res_25.items[0].expected_new_shop_daily_demand, 2.5)
+
+        # Upper clamp 4.0 (size_cogs=100000 / area_cogs=10000 = 10 -> 4.0)
+        mini_hi = _make_mini_artifact(catalog, stats, cell_n=2, area_n=10, area_cogs=10000.0, size_cogs=100000.0)
+        res_hi = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=50000,
+                budget_confirmed=True,
+            ),
+            artifact=mini_hi,
+        )
+        self.assertAlmostEqual(res_hi.matching_profile["scale_ratio"], 4.0)
+
+        # Lower clamp 0.25 (size_cogs=1000 / area_cogs=20000 = 0.05 -> 0.25)
+        mini_lo = _make_mini_artifact(catalog, stats, cell_n=2, area_n=10, area_cogs=20000.0, size_cogs=1000.0)
+        res_lo = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=50000,
+                budget_confirmed=True,
+            ),
+            artifact=mini_lo,
+        )
+        self.assertAlmostEqual(res_lo.matching_profile["scale_ratio"], 0.25)
+
+        # area_cogs == 0 guard -> fallback ratio = 1.0 (no ZeroDivisionError)
+        mini_zero = _make_mini_artifact(catalog, stats, cell_n=2, area_n=10, area_cogs=0.0, size_cogs=25000.0)
+        res_zero = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=50000,
+                budget_confirmed=True,
+            ),
+            artifact=mini_zero,
+        )
+        self.assertAlmostEqual(res_zero.matching_profile["scale_ratio"], 1.0)
+
+    def test_f3_refrigeration_true_recommends_safe_chilled_items_on_real_artifact(self):
+        artifact = load_benchmark_artifact()
+        with_fridge = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type="Middle-income residential",
+                business_size="Medium",
+                has_refrigeration=True,
+                initial_product_budget_bdt=43500,
+                budget_confirmed=True,
+            ),
+            artifact=artifact,
+        )
+        chilled = [i for i in with_fridge.items if i.storage_type == "Chilled"]
+        self.assertGreater(len(chilled), 0)
+        self.assertEqual(with_fridge.budget_summary["excluded_refrigeration_count"], 0)
+        for item in chilled:
+            self.assertIn("Chilled", item.storage_warning or item.storage_type)
+            if item.perishable_status == "Perishable":
+                self.assertLess(item.suggested_coverage_days, 0.5 * item.typical_shelf_life_days)
+
+    def test_f3_invalid_budget_and_coverage_bounds(self):
+        artifact = load_benchmark_artifact()
+        for bad_budget in (0.0, -50.0, float("nan"), float("inf"), 0.004):
+            with self.subTest(bad_budget=bad_budget):
+                with self.assertRaises(ColdStartValidationError):
+                    generate_cold_start_recommendations(
+                        ColdStartRequest(
+                            area_type="Middle-income residential",
+                            business_size="Micro",
+                            has_refrigeration=False,
+                            initial_product_budget_bdt=bad_budget,
+                            budget_confirmed=True,
+                        ),
+                        artifact=artifact,
+                    )
+
+        for bad_cov in (2, 15):
+            with self.subTest(bad_cov=bad_cov):
+                with self.assertRaisesRegex(ColdStartValidationError, "base_coverage_days"):
+                    generate_cold_start_recommendations(
+                        ColdStartRequest(
+                            area_type="Middle-income residential",
+                            business_size="Micro",
+                            has_refrigeration=False,
+                            initial_product_budget_bdt=11000.0,
+                            budget_confirmed=True,
+                            base_coverage_days=bad_cov,
+                        ),
+                        artifact=artifact,
+                    )
+
+    # -------------------------------------------------------------------------
+    # F4 Remediation Tests: Zone & Neighbourhood Validation Error Consistency
+    # -------------------------------------------------------------------------
+
+    def test_f4_invalid_zone_and_neighbourhood_raise_cold_start_validation_error(self):
+        artifact = load_benchmark_artifact()
+        bad_location_cases = [
+            ("DHA-99", "Dhanmondi"),      # Unknown zone ID
+            ("DHA-01", None),             # Missing neighbourhood when zone supplied
+            ("DHA-01", "Banani"),         # Cross-zone mismatch (Banani belongs to DHA-03)
+            ("DHA-01", "Motijheel"),      # Unsupported neighbourhood for DHA-01
+        ]
+        for z_id, nb in bad_location_cases:
+            with self.subTest(zone_id=z_id, neighbourhood=nb):
+                with self.assertRaises(ColdStartValidationError):
+                    generate_cold_start_recommendations(
+                        ColdStartRequest(
+                            area_type="Middle-income residential",
+                            business_size="Small",
+                            has_refrigeration=True,
+                            initial_product_budget_bdt=30000.0,
+                            budget_confirmed=True,
+                            zone_id=z_id,
+                            neighbourhood=nb,
+                        ),
+                        artifact=artifact,
+                    )
+
+    # -------------------------------------------------------------------------
+    # F5 Remediation Tests: Coverage Ladder (10d->5d), Pass 2 Filter & p90
+    # -------------------------------------------------------------------------
+
+    def test_f5_coverage_ladder_steps_through_5d_from_10d(self):
+        catalog, stats = _standard_core_catalog_and_stats()
+        # Each of the 6 essentials costs 100 BDT/u with unconditional_daily_demand = 1.0/d.
+        # At 10d -> 10 units * 100 * 6 = 6000 BDT.
+        # At 5d  ->  5 units * 100 * 6 = 3000 BDT.
+        # With budget = 3200 BDT, 10d exceeds budget, so ladder MUST stop at 5d (NOT jump to 3d!).
+        mini = _make_mini_artifact(catalog, stats, cell_n=5)
+        res = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=3200.0,
+                budget_confirmed=True,
+                base_coverage_days=10,
+            ),
+            artifact=mini,
+        )
+        self.assertEqual(res.budget_summary["budget_adequacy"], "COMPRESSED_COVERAGE")
+        self.assertEqual(res.budget_summary["coverage_days_applied"], 5)
+
+    def test_f5_pass2_excludes_low_stock_fallbacks_and_p90_ignores_fallback_distortion(self):
+        catalog, stats = _standard_core_catalog_and_stats()
+        # Add 20 zero-velocity fallback essential SKUs (n_stock=0) -> must NOT distort p90 of COHORT_ESTIMATE SKUs
+        for idx in range(1, 21):
+            pid = f"P_ZERO_FB_{idx}"
+            catalog[pid] = _make_mini_product(
+                pid, category="Rice and grains", subcategory=f"Sub_{idx}", cost_poisha=10000, is_essential=True
+            )
+        # Add a low-stock fallback essential variant inside an already-covered subcategory (n_stock=2 < 3)
+        catalog["P_LOW_ESS_SUB"] = _make_mini_product(
+            "P_LOW_ESS_SUB", category="Rice and grains", subcategory="Rice", cost_poisha=5000, is_essential=True
+        )
+        stats["P_LOW_ESS_SUB"] = {
+            "product_stocking_outlet_count": 2,
+            "stocking_penetration": 0.4,
+            "conditional_daily_velocity": 20.0,  # noisy outlier must NOT enter Pass 2 or p90!
+            "unconditional_daily_demand_estimate": 1.0,
+        }
+        # Two COHORT_ESTIMATE non-essential items with cond velocities 2.0 and 10.0
+        catalog["N_LOW"] = _make_mini_product("N_LOW", category="Spices", subcategory="Chilli", cost_poisha=1000, is_essential=False)
+        catalog["N_HIGH"] = _make_mini_product("N_HIGH", category="Beverages", subcategory="Tea", cost_poisha=1000, is_essential=False)
+        stats["N_LOW"] = {
+            "product_stocking_outlet_count": 5,
+            "stocking_penetration": 0.8,
+            "conditional_daily_velocity": 2.0,
+            "unconditional_daily_demand_estimate": 1.0,
+        }
+        stats["N_HIGH"] = {
+            "product_stocking_outlet_count": 5,
+            "stocking_penetration": 0.8,
+            "conditional_daily_velocity": 10.0,
+            "unconditional_daily_demand_estimate": 1.0,
+        }
+
+        mini = _make_mini_artifact(catalog, stats, cell_n=5)
+        res = generate_cold_start_recommendations(
+            ColdStartRequest(
+                area_type=BENCHMARK_AREA_TYPES[0],
+                business_size="Small",
+                has_refrigeration=True,
+                initial_product_budget_bdt=50000.0,
+                budget_confirmed=True,
+            ),
+            artifact=mini,
+        )
+        by_id = {i.product_id: i for i in res.items}
+        # Pass 2 MUST exclude P_LOW_ESS_SUB (n_stock < 3) AND all P_ZERO_FB_*
+        self.assertNotIn("P_LOW_ESS_SUB", by_id)
+        self.assertTrue(all(not pid.startswith("P_ZERO_FB_") for pid in by_id))
+        # Verify p90 used ONLY COHORT_ESTIMATE velocities [1,1,1,1,1,1,2,10] -> idx=0.9*7=6.3 -> 2 + 0.3*(10-2) = 4.4
+        # So N_LOW norm_vel = min(1, 2.0 / 4.4) = 0.454545..., exact Formula A score:
+        expected_n_low = round(0.45 * 0.8 + 0.30 * (2.0 / 4.4) + 0.0 + 0.05 * 1.0, 6)
+        self.assertAlmostEqual(by_id["N_LOW"].score, expected_n_low)
 
 
 if __name__ == "__main__":

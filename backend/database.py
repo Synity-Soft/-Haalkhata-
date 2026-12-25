@@ -83,6 +83,30 @@ def ensure_phase3_schema_columns(target_engine=engine) -> None:
         if "outlets" in existing_tables:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_outlets_zone_id ON outlets (zone_id)"))
 
+        # Phase 3 Step 2.2B additive idempotency table for starter-assortment application
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS starter_assortment_applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                outlet_id VARCHAR(32) NOT NULL REFERENCES outlets(outlet_id) ON DELETE CASCADE,
+                user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                idempotency_key VARCHAR(64) NOT NULL,
+                request_hash VARCHAR(64) NOT NULL,
+                snapshot_id VARCHAR(64) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                response_json TEXT,
+                created_at VARCHAR(32) NOT NULL,
+                completed_at VARCHAR(32),
+                UNIQUE (outlet_id, idempotency_key),
+                UNIQUE (outlet_id, snapshot_id)
+            )
+        """))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_starter_app_outlet_id ON starter_assortment_applications (outlet_id)"
+        ))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_starter_app_user_id ON starter_assortment_applications (user_id)"
+        ))
+
 
 # Apply additive schema updates if the local persistent SQLite DB already exists
 ensure_phase3_schema_columns(engine)

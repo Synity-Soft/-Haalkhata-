@@ -5,7 +5,6 @@ import { db } from '@/db/schema'
 import { api, type StarterAssortmentApplyResponse } from '@/lib/api'
 import {
   applyBackendProfileToUser,
-  applyCompletionFromStarterApplyResponse,
   performApplyOnboardingSync,
   performManualOnboardingComplete,
   validateStarterApplyResponse,
@@ -596,16 +595,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       applyRes,
       currentUser: user,
       hasAuthToken: Boolean(api.getAuthToken()),
-      refreshProfileFn: refreshProfile,
+      fetchProfileApi: () => api.authProfile(),
+      mapBranchFn: mapBackendBranch,
       storage: localStorage,
       authStorageKey: AUTH_STORAGE_KEY,
     })
-    if (syncOutcome.user) {
+    if (syncOutcome.synchronized && syncOutcome.user) {
       setUser(syncOutcome.user)
-    } else if (!syncOutcome.synchronized) {
-      setUser((prev) =>
-        applyCompletionFromStarterApplyResponse(prev, applyRes, localStorage, AUTH_STORAGE_KEY)
-      )
     }
     if (!syncOutcome.synchronized) {
       throw new Error(

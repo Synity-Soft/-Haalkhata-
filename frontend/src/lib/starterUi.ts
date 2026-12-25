@@ -915,16 +915,123 @@ export interface ApplySyncResult {
 }
 
 /**
+ * Fetches and validates raw backend profile identity BEFORE any user mapping or localStorage persistence.
+ * Never persists a mismatched or stale profile into localStorage.
+ */
+export async function refreshVerifiedProfileForUser(params: {
+  expectedUserId: string
+  currentUser: AuthUser | null
+  hasAuthToken: boolean
+  fetchProfileApi: () => Promise<any>
+  mapBranchFn: (b: any) => AuthBranch
+  storage?: StorageLike
+  authStorageKey?: string
+}): Promise<{
+  identityMatched: boolean
+  authoritativelyCompleted: boolean
+  user: AuthUser | null
+  error?: string
+}> {
+  const {
+    expectedUserId,
+    currentUser,
+    hasAuthToken,
+    fetchProfileApi,
+    mapBranchFn,
+    storage,
+    authStorageKey = 'hb_current_user',
+  } = params
+
+  if (currentUser && currentUser.id !== expectedUserId) {
+    return {
+      identityMatched: false,
+      authoritativelyCompleted: false,
+      user: null,
+      error: `Expected user '${expectedUserId}' does not match current session user '${currentUser.id}'.`,
+    }
+  }
+
+  if (!hasAuthToken) {
+    return {
+      identityMatched: true,
+      authoritativelyCompleted: false,
+      user: null,
+      error: 'Authentication token is missing during profile refresh.',
+    }
+  }
+
+  let profile: any
+  try {
+    profile = await fetchProfileApi()
+  } catch (err: any) {
+    return {
+      identityMatched: true,
+      authoritativelyCompleted: false,
+      user: null,
+      error: err?.detail || err?.message || 'Server profile refresh failed.',
+    }
+  }
+
+  if (!profile || !isNonEmptyString(profile.id)) {
+    return {
+      identityMatched: true,
+      authoritativelyCompleted: false,
+      user: null,
+      error: 'Server profile refresh returned unavailable/empty profile.',
+    }
+  }
+
+  // Validate raw backend identity BEFORE any mapping, setUser, or localStorage write
+  if (profile.id !== expectedUserId || (currentUser && profile.id !== currentUser.id)) {
+    return {
+      identityMatched: false,
+      authoritativelyCompleted: false,
+      user: null,
+      error: `Refreshed profile user '${profile.id}' does not match expected user '${expectedUserId}'.`,
+    }
+  }
+
+  // Map in memory without persisting first; persist only when completion is authoritative
+  const mapped = applyBackendProfileToUser(
+    currentUser,
+    profile,
+    mapBranchFn,
+    undefined,
+    authStorageKey
+  )
+  if (isAuthoritativelyCompletedUser(mapped) && mapped) {
+    try {
+      storage?.setItem(authStorageKey, JSON.stringify(mapped))
+    } catch {
+      // ignore storage errors cleanly
+    }
+    return {
+      identityMatched: true,
+      authoritativelyCompleted: true,
+      user: mapped,
+    }
+  }
+
+  return {
+    identityMatched: true,
+    authoritativelyCompleted: false,
+    user: mapped,
+    error: 'Refreshed user profile is stale or missing authoritative completion flags.',
+  }
+}
+
+/**
  * Synchronizes onboarding completion after a validated starter apply response.
- * Requires refreshed backend profile to confirm BOTH onboarding_completed===true and
- * onboarding_status==='completed'; otherwise falls back to the validated apply response
- * cleanly, or exposes a non-blocking warning if synchronization still cannot complete.
+ * Validates raw refreshed profile identity BEFORE any mapping or localStorage persistence.
+ * Accepts refreshed profile ONLY when onboarding_completed===true and onboarding_status==='completed';
+ * otherwise falls back safely for verified matching identity, or returns a clear non-blocking warning.
  */
 export async function performApplyOnboardingSync(params: {
   applyRes: StarterAssortmentApplyResponse
   currentUser: AuthUser | null
   hasAuthToken: boolean
-  refreshProfileFn: () => Promise<AuthUser | null>
+  fetchProfileApi: () => Promise<any>
+  mapBranchFn: (b: any) => AuthBranch
   storage?: StorageLike
   authStorageKey?: string
 }): Promise<ApplySyncResult> {
@@ -932,7 +1039,8 @@ export async function performApplyOnboardingSync(params: {
     applyRes,
     currentUser,
     hasAuthToken,
-    refreshProfileFn,
+    fetchProfileApi,
+    mapBranchFn,
     storage,
     authStorageKey = 'hb_current_user',
   } = params
@@ -956,46 +1064,35 @@ export async function performApplyOnboardingSync(params: {
     }
   }
 
-  let candidateUser = currentUser
-  let refreshIssue: string | null = null
+  const refreshOutcome = await refreshVerifiedProfileForUser({
+    expectedUserId: applyRes.user_id,
+    currentUser,
+    hasAuthToken,
+    fetchProfileApi,
+    mapBranchFn,
+    storage,
+    authStorageKey,
+  })
 
-  if (hasAuthToken) {
-    try {
-      const refreshed = await refreshProfileFn()
-      if (refreshed) {
-        const matchesApplyUser = refreshed.id === applyRes.user_id
-        const matchesCurrentUser = !currentUser || refreshed.id === currentUser.id
-        if (!matchesApplyUser || !matchesCurrentUser) {
-          return {
-            synchronized: false,
-            source: 'none',
-            user: currentUser,
-            warning: `Starter assortment was saved on the server, but refreshed profile user '${refreshed.id}' does not match expected user '${applyRes.user_id}'.`,
-          }
-        }
-
-        if (isAuthoritativelyCompletedUser(refreshed)) {
-          return {
-            synchronized: true,
-            source: 'refreshed_profile',
-            user: refreshed,
-            warning: null,
-          }
-        }
-
-        candidateUser = refreshed
-        refreshIssue =
-          'Refreshed user profile is stale or missing authoritative completion flags.'
-      } else {
-        refreshIssue = 'Server profile refresh returned unavailable/empty profile.'
-      }
-    } catch (err: any) {
-      refreshIssue = err?.detail || err?.message || 'Server profile refresh failed.'
+  if (!refreshOutcome.identityMatched) {
+    return {
+      synchronized: false,
+      source: 'none',
+      user: currentUser,
+      warning: `Starter assortment was saved on the server, but ${refreshOutcome.error || 'profile identity verification failed.'}`,
     }
-  } else {
-    refreshIssue = 'Authentication token is missing during profile refresh.'
   }
 
+  if (refreshOutcome.authoritativelyCompleted && refreshOutcome.user) {
+    return {
+      synchronized: true,
+      source: 'refreshed_profile',
+      user: refreshOutcome.user,
+      warning: null,
+    }
+  }
+
+  const candidateUser = refreshOutcome.user ?? currentUser
   const fallbackUser = applyCompletionFromStarterApplyResponse(
     candidateUser,
     applyRes,
@@ -1019,8 +1116,8 @@ export async function performApplyOnboardingSync(params: {
     synchronized: false,
     source: 'none',
     user: currentUser,
-    warning: refreshIssue
-      ? `Starter assortment was saved on the server, but session profile synchronization could not complete (${refreshIssue}).`
+    warning: refreshOutcome.error
+      ? `Starter assortment was saved on the server, but session profile synchronization could not complete (${refreshOutcome.error}).`
       : 'Starter assortment was saved on the server, but session profile synchronization could not complete.',
   }
 }

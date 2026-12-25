@@ -19,6 +19,7 @@ import {
   partitionStarterItemsBySubcategory,
   performApplyOnboardingSync,
   performManualOnboardingComplete,
+  refreshVerifiedProfileForUser,
   resolveBranchSwitchState,
   selectInitialStarterProductIds,
   shouldShowStarterResumeLink,
@@ -672,6 +673,7 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
       name: b.outlet_name || b.name,
       outlet_id: b.outlet_id || b.id,
       outlet_name: b.outlet_name || b.name,
+      ...(b.initial_budget_bdt !== undefined ? { initial_budget_bdt: b.initial_budget_bdt } : {}),
       is_primary: Boolean(b.is_primary),
     })
 
@@ -1275,15 +1277,16 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
 
       // 1. Missing auth token after successful apply -> skips refresh, uses validated apply fallback cleanly
       const s1 = makeStorage()
-      const refreshSpyMissingToken = vi.fn()
+      const fetchSpyMissingToken = vi.fn()
       const noTokenSync = await performApplyOnboardingSync({
         applyRes: validApply,
         currentUser: incompleteUser,
         hasAuthToken: false,
-        refreshProfileFn: refreshSpyMissingToken,
+        fetchProfileApi: fetchSpyMissingToken,
+        mapBranchFn: mapBranch,
         storage: s1.storage,
       })
-      expect(refreshSpyMissingToken).not.toHaveBeenCalled()
+      expect(fetchSpyMissingToken).not.toHaveBeenCalled()
       expect(noTokenSync.synchronized).toBe(true)
       expect(noTokenSync.source).toBe('apply_fallback')
       expect(noTokenSync.warning).toBeNull()
@@ -1301,7 +1304,8 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
             applyRes: res,
             currentUser: null,
             hasAuthToken: false,
-            refreshProfileFn: refreshSpyMissingToken,
+            fetchProfileApi: fetchSpyMissingToken,
+            mapBranchFn: mapBranch,
             storage: s1b.storage,
           }),
       })
@@ -1320,7 +1324,8 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
         applyRes: validApply,
         currentUser: incompleteUser,
         hasAuthToken: true,
-        refreshProfileFn: async () => staleProfile,
+        fetchProfileApi: async () => staleProfile,
+        mapBranchFn: mapBranch,
         storage: s2.storage,
       })
       expect(staleRefreshSync.synchronized).toBe(true)
@@ -1336,11 +1341,12 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
         applyRes: validApply,
         currentUser: incompleteUser,
         hasAuthToken: true,
-        refreshProfileFn: async () => ({
+        fetchProfileApi: async () => ({
           ...incompleteUser,
           onboarding_completed: true,
           onboarding_status: 'pending_starter_kit',
         }),
+        mapBranchFn: mapBranch,
         storage: s2b.storage,
       })
       expect(contraRefreshSync.source).toBe('apply_fallback')
@@ -1365,13 +1371,18 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
         applyRes: validApply,
         currentUser: incompleteUser,
         hasAuthToken: true,
-        refreshProfileFn: async () => authoritativeProfile,
+        fetchProfileApi: async () => authoritativeProfile,
+        mapBranchFn: mapBranch,
         storage: s3.storage,
       })
       expect(freshSync.synchronized).toBe(true)
       expect(freshSync.source).toBe('refreshed_profile')
       expect(freshSync.warning).toBeNull()
-      expect(freshSync.user).toEqual(authoritativeProfile)
+      expect(freshSync.user?.id).toBe('u-new')
+      expect(freshSync.user?.onboarding_completed).toBe(true)
+      expect(freshSync.user?.onboarding_status).toBe('completed')
+      expect(freshSync.user?.branches?.[0].initial_budget_bdt).toBe(30000)
+      expect(JSON.parse(s3.map.hb_current_user).onboarding_completed).toBe(true)
 
       // 4. Refresh unavailable AND no local user -> non-blocking profileSyncWarning while apply remains successful
       const s4 = makeStorage()
@@ -1382,7 +1393,8 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
             applyRes: res,
             currentUser: null,
             hasAuthToken: true,
-            refreshProfileFn: async () => null,
+            fetchProfileApi: async () => null,
+            mapBranchFn: mapBranch,
             storage: s4.storage,
           }),
       })
@@ -1392,7 +1404,7 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
       expect(nonBlockingSyncFail.profileSyncWarning).toMatch(/synchronization could not complete/i)
     })
 
-    it('enforces user identity binding across currentUser, applyRes.user_id, and refreshed.id', async () => {
+    it('enforces pre-persistence identity guard before localStorage or AuthContext user mutation', async () => {
       const validApply: StarterAssortmentApplyResponse = {
         success: true,
         idempotent_replay: false,
@@ -1430,39 +1442,49 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
         ],
       }
 
-      const makeStorage = () => {
+      const makeSpiedStorage = (initialUser?: AuthUser) => {
         const map: Record<string, string> = {}
-        return {
-          map,
-          storage: {
-            getItem: (k: string) => (k in map ? map[k] : null),
-            setItem: (k: string, v: string) => {
-              map[k] = v
-            },
-          },
+        if (initialUser) {
+          map.hb_current_user = JSON.stringify(initialUser)
         }
+        const storage = {
+          getItem: vi.fn((k: string) => (k in map ? map[k] : null)),
+          setItem: vi.fn((k: string, v: string) => {
+            map[k] = v
+          }),
+        }
+        return { map, storage }
       }
 
-      // 1. Apply response user_id differs from currentUser.id -> rejects sync, no storage mutation, preserves apply success
-      const sMismatchApply = makeStorage()
-      const refreshSpyMismatch = vi.fn()
+      // 1. Apply response user_id differs from currentUser.id -> rejects before fetch/storage/setUser
+      const sMismatchApply = makeSpiedStorage(currentUser)
+      const fetchSpyMismatch = vi.fn()
+      const setUserSpyMismatchApply = vi.fn()
       const mismatchedApplyPayload = { ...validApply, user_id: 'u-other' }
       const mismatchedApplyOutcome = await executeStarterApplySubmission({
         applyApiFn: async () => mismatchedApplyPayload,
-        syncOnboardingFn: (res) =>
-          performApplyOnboardingSync({
+        syncOnboardingFn: async (res) => {
+          const outcome = await performApplyOnboardingSync({
             applyRes: res,
             currentUser,
             hasAuthToken: true,
-            refreshProfileFn: refreshSpyMismatch,
+            fetchProfileApi: fetchSpyMismatch,
+            mapBranchFn: mapBranch,
             storage: sMismatchApply.storage,
-          }),
+          })
+          if (outcome.synchronized && outcome.user) {
+            setUserSpyMismatchApply(outcome.user)
+          }
+          return outcome
+        },
       })
       expect(mismatchedApplyOutcome.applySucceeded).toBe(true)
       expect(mismatchedApplyOutcome.applyResponse).toEqual(mismatchedApplyPayload)
       expect(mismatchedApplyOutcome.profileSyncWarning).toMatch(/does not match current session user/i)
-      expect(refreshSpyMismatch).not.toHaveBeenCalled()
-      expect(sMismatchApply.map.hb_current_user).toBeUndefined()
+      expect(fetchSpyMismatch).not.toHaveBeenCalled()
+      expect(sMismatchApply.storage.setItem).not.toHaveBeenCalled()
+      expect(setUserSpyMismatchApply).not.toHaveBeenCalled()
+      expect(JSON.parse(sMismatchApply.map.hb_current_user).id).toBe('u-new')
 
       // Direct fallback call also refuses to mutate a different currentUser
       const untouched = applyCompletionFromStarterApplyResponse(
@@ -1471,53 +1493,82 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
         sMismatchApply.storage
       )
       expect(untouched?.onboarding_completed).toBe(false)
-      expect(sMismatchApply.map.hb_current_user).toBeUndefined()
+      expect(sMismatchApply.storage.setItem).not.toHaveBeenCalled()
 
-      // 2. Refreshed profile ID differs from applyRes.user_id while currentUser matches -> reject refreshed profile and warn
-      const sMismatchRefresh = makeStorage()
-      const mismatchedRefreshSync = await performApplyOnboardingSync({
-        applyRes: validApply,
+      // 2. Refreshed profile ID differs from applyRes.user_id while currentUser matches:
+      // MUST reject BEFORE localStorage.setItem or AuthContext setUser runs
+      const sMismatchRefresh = makeSpiedStorage(currentUser)
+      const setUserSpyMismatchRefresh = vi.fn()
+      const verifiedOutcome = await refreshVerifiedProfileForUser({
+        expectedUserId: validApply.user_id,
         currentUser,
         hasAuthToken: true,
-        refreshProfileFn: async () => ({
+        fetchProfileApi: async () => ({
           id: 'u-other',
           username: 'other_user',
           shopkeeper_type: 'new',
           onboarding_completed: true,
           onboarding_status: 'completed',
         }),
+        mapBranchFn: mapBranch,
         storage: sMismatchRefresh.storage,
       })
+      expect(verifiedOutcome.identityMatched).toBe(false)
+      expect(verifiedOutcome.user).toBeNull()
+      expect(sMismatchRefresh.storage.setItem).not.toHaveBeenCalled()
+
+      const mismatchedRefreshSync = await performApplyOnboardingSync({
+        applyRes: validApply,
+        currentUser,
+        hasAuthToken: true,
+        fetchProfileApi: async () => ({
+          id: 'u-other',
+          username: 'other_user',
+          shopkeeper_type: 'new',
+          onboarding_completed: true,
+          onboarding_status: 'completed',
+        }),
+        mapBranchFn: mapBranch,
+        storage: sMismatchRefresh.storage,
+      })
+      if (mismatchedRefreshSync.synchronized && mismatchedRefreshSync.user) {
+        setUserSpyMismatchRefresh(mismatchedRefreshSync.user)
+      }
       expect(mismatchedRefreshSync.synchronized).toBe(false)
       expect(mismatchedRefreshSync.source).toBe('none')
       expect(mismatchedRefreshSync.user).toEqual(currentUser)
       expect(mismatchedRefreshSync.user?.onboarding_completed).toBe(false)
       expect(mismatchedRefreshSync.warning).toMatch(/does not match expected user/i)
-      expect(sMismatchRefresh.map.hb_current_user).toBeUndefined()
+      expect(sMismatchRefresh.storage.setItem).not.toHaveBeenCalled()
+      expect(setUserSpyMismatchRefresh).not.toHaveBeenCalled()
+      expect(JSON.parse(sMismatchRefresh.map.hb_current_user).id).toBe('u-new')
+      expect(JSON.parse(sMismatchRefresh.map.hb_current_user).onboarding_completed).toBe(false)
 
-      // 3. currentUser is null and refreshed profile ID differs from applyRes.user_id -> reject cleanly
-      const sNullCurrentMismatch = makeStorage()
+      // 3. currentUser is null and refreshed profile ID differs from applyRes.user_id -> reject cleanly without storage write
+      const sNullCurrentMismatch = makeSpiedStorage()
       const nullCurrentMismatchSync = await performApplyOnboardingSync({
         applyRes: validApply,
         currentUser: null,
         hasAuthToken: true,
-        refreshProfileFn: async () => ({
+        fetchProfileApi: async () => ({
           id: 'u-other',
           username: 'other_user',
           shopkeeper_type: 'new',
           onboarding_completed: true,
           onboarding_status: 'completed',
         }),
+        mapBranchFn: mapBranch,
         storage: sNullCurrentMismatch.storage,
       })
       expect(nullCurrentMismatchSync.synchronized).toBe(false)
       expect(nullCurrentMismatchSync.source).toBe('none')
       expect(nullCurrentMismatchSync.user).toBeNull()
       expect(nullCurrentMismatchSync.warning).toMatch(/does not match expected user/i)
-      expect(sNullCurrentMismatch.map.hb_current_user).toBeUndefined()
+      expect(sNullCurrentMismatch.storage.setItem).not.toHaveBeenCalled()
 
-      // 4. Matching IDs (even when currentUser is null) with authoritative flags -> accept
-      const sNullCurrentMatch = makeStorage()
+      // 4. Matching IDs (even when currentUser is null) with authoritative flags -> accept & persist
+      const sNullCurrentMatch = makeSpiedStorage()
+      const setUserSpyMatch = vi.fn()
       const matchingAuthoritative: AuthUser = {
         id: 'u-new',
         username: 'new_shop',
@@ -1529,13 +1580,20 @@ describe('Smart Shop Starter UI Helpers & Workflows (Step 3.2.2C.3)', () => {
         applyRes: validApply,
         currentUser: null,
         hasAuthToken: true,
-        refreshProfileFn: async () => matchingAuthoritative,
+        fetchProfileApi: async () => matchingAuthoritative,
+        mapBranchFn: mapBranch,
         storage: sNullCurrentMatch.storage,
       })
+      if (nullCurrentMatchSync.synchronized && nullCurrentMatchSync.user) {
+        setUserSpyMatch(nullCurrentMatchSync.user)
+      }
       expect(nullCurrentMatchSync.synchronized).toBe(true)
       expect(nullCurrentMatchSync.source).toBe('refreshed_profile')
-      expect(nullCurrentMatchSync.user).toEqual(matchingAuthoritative)
+      expect(nullCurrentMatchSync.user?.id).toBe('u-new')
+      expect(nullCurrentMatchSync.user?.onboarding_completed).toBe(true)
       expect(nullCurrentMatchSync.warning).toBeNull()
+      expect(setUserSpyMatch).toHaveBeenCalledTimes(1)
+      expect(sNullCurrentMatch.storage.setItem).toHaveBeenCalledTimes(1)
     })
   })
 })

@@ -50,8 +50,13 @@ Core Instructions:
    - Base all answers strictly on the figures returned by the tools.
    - Temporal reference: Always use the Reference date and Latest recorded sales date supplied in the prompt context (or omit dates to let the tool default to the outlet's current ledger dates). When asked for 'today's sales' (আজকের বিক্রি), query the latest recorded sales date provided and report the exact figures from the ledger.
 
-3. ARCHITECTURAL TRANSPARENCY:
-   - Note on customer dues (*বাকির খাতা*): Individual customer credit ledger balances are stored securely offline in the shop's local browser database (Dexie.js / IndexedDB), while backend tools report supplier liabilities and central inventory.
+3. AUTHORITATIVE FINANCIAL LEDGER & TRANSPARENCY:
+   - `get_customer_dues` retrieves verified, outlet-scoped customer receivables (*বাকির খাতা*), supplier payables (*মহাজন দেনা*), and shop expenses directly from SQLite.
+   - Distinguish clearly between:
+     * `empty_ledger` (`total_credit_records_in_db == 0` -> no customer credit entries recorded yet on the server)
+     * `all_settled` (`total_credit_records_in_db > 0` and `total_customer_outstanding_bdt == 0` -> all recorded dues are settled)
+     * `has_outstanding_dues` -> quote exact verified figures and debtor names from `top_debtors` / `highest_debtor`.
+     * `data_verified == False` or tool `error` -> clearly inform the shopkeeper that retrieval failed; NEVER claim there are no dues when retrieval fails.
 
 4. FORMATTING & ACTIONABILITY:
    - Summarize key takeaways with bullet points, emojis, and clear currency formatting (৳ or BDT).
@@ -114,12 +119,12 @@ MCP_TOOL_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="get_customer_dues",
-        description="Audit store credit architecture, supplier liabilities, and explain offline customer ledger (Dexie.js).",
+        description="Retrieve verified outlet-scoped customer credit receivables (বাকির খাতা), highest debtors, supplier payables, and expenses from SQLite.",
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "min_due_amount": types.Schema(type=types.Type.NUMBER, description="Minimum due amount threshold in BDT."),
-                "limit": types.Schema(type=types.Type.INTEGER, description="Maximum supplier liability records to return."),
+                "limit": types.Schema(type=types.Type.INTEGER, description="Maximum debtor/supplier records to return."),
             },
         ),
     ),
@@ -173,6 +178,37 @@ class AIBusinessAgent:
                 self.client = None
         else:
             self.client = None
+
+    def probe_gemini(self) -> Dict[str, Any]:
+        """
+        Safely check Gemini API configuration and optional live reachability
+        without exposing any API secrets or keys.
+        """
+        if not self.client:
+            self._init_client()
+        if not self.client:
+            return {
+                "gemini_configured": False,
+                "gemini_reachable": False,
+                "gemini_status": "not_configured",
+                "error": "GEMINI_API_KEY is not configured.",
+            }
+        try:
+            self.client.models.get(model=self.model_name)
+            return {
+                "gemini_configured": True,
+                "gemini_reachable": True,
+                "gemini_status": "reachable",
+                "error": None,
+            }
+        except Exception as exc:
+            err_msg = type(exc).__name__
+            return {
+                "gemini_configured": True,
+                "gemini_reachable": False,
+                "gemini_status": "unreachable",
+                "error": f"Gemini probe failed ({err_msg})",
+            }
 
     def _generate_with_fallback(self, contents: Any, config: Any) -> Tuple[Any, str]:
         """
@@ -281,6 +317,8 @@ class AIBusinessAgent:
                         "success": True,
                         "reply": reply_text,
                         "tools_used": tools_used,
+                        "provider": "gemini_live",
+                        "data_verified": True,
                     }
 
                 # Add model's function call turn to conversation history
@@ -326,6 +364,7 @@ class AIBusinessAgent:
                 "reply": reply_text,
                 "tools_used": tools_used,
                 "provider": "gemini_live",
+                "data_verified": True,
             }
 
         except Exception as e:
@@ -349,6 +388,102 @@ class AIBusinessAgent:
         is_bn = any(ord(char) >= 0x0980 and ord(char) <= 0x09FF for char in question)
         ref_date, latest_sales_date = mcp_client.resolve_outlet_dates(authorized_outlet_id)
 
+        # 0. Customer dues / supplier payables / expense ledger question
+        if any(w in q_lower for w in [
+            "বাকি", "বকেয়া", "বকেয়া", "পাওনা", "দেনা", "কাস্টমার", "মহাজন", "ডিলার", "খরচ",
+            "due", "dues", "credit", "owe", "debt", "payable", "receivable", "expense",
+        ]):
+            tools_used.append("get_customer_dues")
+            data = await mcp_client.call_tool("get_customer_dues", {"limit": 5}, authorized_outlet_id)
+            if data.get("error") or data.get("data_verified") is False or data.get("success") is False:
+                err_detail = data.get("error", "Unknown ledger retrieval failure")
+                reply = (
+                    f"⚠️ **{shop_label}-এর বাকি ও দেনা-পাওনার তথ্য পুনরুদ্ধার করা যায়নি।**\n\nকারণ: {err_detail}"
+                    if is_bn
+                    else f"⚠️ **Unable to retrieve verified credit/payable ledger for {shop_label}.**\n\nReason: {err_detail}"
+                )
+                return {
+                    "success": False,
+                    "reply": reply,
+                    "tools_used": tools_used,
+                    "provider": "deterministic_mcp",
+                    "data_verified": False,
+                    "error": err_detail,
+                }
+
+            ledger_status = data.get("status", "empty_ledger")
+            total_cust = float(data.get("total_customer_outstanding_bdt", 0.0))
+            open_cust = float(data.get("opening_customer_outstanding_bdt", 0.0))
+            top_debtors = data.get("top_debtors") or []
+            total_sup = float(data.get("total_supplier_payable_bdt", 0.0))
+            total_exp = float(data.get("total_expenses_bdt", 0.0))
+            rec_count = int(data.get("total_credit_records_in_db", 0))
+
+            if is_bn:
+                if ledger_status == "empty_ledger":
+                    reply = (
+                        f"📒 **{shop_label}-এর সার্ভার-যাচাইকৃত বাকি খাতার অবস্থা:**\n\n"
+                        f"- সার্ভারে এখন পর্যন্ত কোনো কাস্টমার বাকি এন্ট্রি ({rec_count} টি রেকর্ড) সংরক্ষিত নেই।\n"
+                        f"- মোট কাস্টমার বকেয়া (Server-Verified): **৳0.00**\n"
+                        f"- মহাজন/ডিলার দেনা: **৳{total_sup:,.2f}** • মোট খরচ: **৳{total_exp:,.2f}**\n\n"
+                        f"*(দ্রষ্টব্য: আপনার ব্রাউজারে অফলাইন পেন্ডিং এন্ট্রি থাকলে ইন্টারনেট সংযোগের পর সিঙ্ক হলে সার্ভার হিসাবে যুক্ত হবে।)*"
+                    )
+                elif ledger_status == "all_settled" or not top_debtors:
+                    reply = (
+                        f"✅ **{shop_label}-এর কাস্টমার বাকি সম্পূর্ণ পরিশোধিত ({rec_count} টি রেকর্ড যাচাইকৃত):**\n\n"
+                        f"- বর্তমান কাস্টমার বকেয়া: **৳0.00**\n"
+                        f"- মহাজন/ডিলার দেনা: **৳{total_sup:,.2f}** • মোট খরচ: **৳{total_exp:,.2f}**"
+                    )
+                else:
+                    top = top_debtors[0]
+                    debtor_lines = [
+                        f"{idx+1}. 👤 **{d['customer_name']}**: **৳{d['outstanding_bdt']:,.2f}**"
+                        + (f" (প্রারম্ভিক ব্যালেন্স: ৳{d['opening_balance_bdt']:,.2f})" if d.get("opening_balance_bdt", 0) > 0 else "")
+                        for idx, d in enumerate(top_debtors[:3])
+                    ]
+                    opening_note = f"\n- প্রারম্ভিক বাকি অন্তর্ভুক্ত: **৳{open_cust:,.2f}**" if open_cust > 0 else ""
+                    reply = (
+                        f"📒 **{shop_label}-এর সার্ভার-যাচাইকৃত কাস্টমার বাকি খাতা:**\n\n"
+                        f"🏆 **সর্বোচ্চ বকেয়া:** **{top['customer_name']}** (**৳{top['outstanding_bdt']:,.2f}**)\n\n"
+                        + "\n".join(debtor_lines)
+                        + f"\n\n- মোট কাস্টমার বকেয়া: **৳{total_cust:,.2f}**{opening_note}"
+                        + f"\n- মহাজন/ডিলার দেনা: **৳{total_sup:,.2f}** • মোট খরচ: **৳{total_exp:,.2f}**"
+                    )
+            else:
+                if ledger_status == "empty_ledger":
+                    reply = (
+                        f"📒 **Server-Verified Credit Ledger for {shop_label}:**\n\n"
+                        f"- No customer credit records have been saved on the server yet ({rec_count} records).\n"
+                        f"- Customer Dues: **৳0.00** | Supplier Payables: **৳{total_sup:,.2f}** | Expenses: **৳{total_exp:,.2f}**\n\n"
+                        f"*(If you recorded entries offline, sync them to include them in server-verified totals.)*"
+                    )
+                elif ledger_status == "all_settled" or not top_debtors:
+                    reply = (
+                        f"✅ **All recorded customer dues at {shop_label} are settled ({rec_count} records checked):**\n\n"
+                        f"- Customer Dues: **৳0.00** | Supplier Payables: **৳{total_sup:,.2f}** | Expenses: **৳{total_exp:,.2f}**"
+                    )
+                else:
+                    top = top_debtors[0]
+                    debtor_lines = [
+                        f"{idx+1}. 👤 **{d['customer_name']}**: **৳{d['outstanding_bdt']:,.2f}**"
+                        for idx, d in enumerate(top_debtors[:3])
+                    ]
+                    reply = (
+                        f"📒 **Server-Verified Customer Dues for {shop_label}:**\n\n"
+                        f"🏆 **Highest Debtor:** **{top['customer_name']}** (**৳{top['outstanding_bdt']:,.2f}**)\n\n"
+                        + "\n".join(debtor_lines)
+                        + f"\n\n- Total Customer Dues: **৳{total_cust:,.2f}** (Opening: ৳{open_cust:,.2f})"
+                        + f"\n- Supplier Payables: **৳{total_sup:,.2f}** | Expenses: **৳{total_exp:,.2f}**"
+                    )
+
+            return {
+                "success": True,
+                "reply": reply,
+                "tools_used": tools_used,
+                "provider": "deterministic_mcp",
+                "data_verified": True,
+            }
+
         # 1. Sales question
         if any(w in q_lower for w in ["বিক্রি", "সেল", "বিক্রয়", "sale", "sales", "sell", "revenue", "sold"]):
             tools_used.append("get_sales_summary")
@@ -357,6 +492,16 @@ class AIBusinessAgent:
                 {"start_date": latest_sales_date, "end_date": latest_sales_date},
                 authorized_outlet_id,
             )
+            if data.get("error") or data.get("success") is False:
+                err_detail = data.get("error", "Sales retrieval error")
+                return {
+                    "success": False,
+                    "reply": f"⚠️ বিক্রির তথ্য আনা যায়নি: {err_detail}" if is_bn else f"⚠️ Failed to retrieve sales summary: {err_detail}",
+                    "tools_used": tools_used,
+                    "provider": "deterministic_mcp",
+                    "data_verified": False,
+                    "error": err_detail,
+                }
             revenue = data.get("total_sales_bdt", 0.0)
             tx_count = data.get("transaction_count", 0)
             margin = data.get("profit_margin_percent", data.get("profit_margin_pct", 0.0))
@@ -377,12 +522,22 @@ class AIBusinessAgent:
                     f"- 📈 **Profit Margin:** {margin:.1f}%\n\n"
                     f"*(Source: Haalkhata Sales Ledger)*"
                 )
-            return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp"}
+            return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp", "data_verified": True}
 
         # 2. Low stock question
         if any(w in q_lower for w in ["শেষ", "কম", "লো স্টক", "stock", "low", "shortage"]):
             tools_used.append("get_low_stock")
             data = await mcp_client.call_tool("get_low_stock", {"limit": 5}, authorized_outlet_id)
+            if data.get("error") or data.get("success") is False:
+                err_detail = data.get("error", "Low stock retrieval error")
+                return {
+                    "success": False,
+                    "reply": f"⚠️ স্টকের তথ্য আনা যায়নি: {err_detail}" if is_bn else f"⚠️ Failed to retrieve stock status: {err_detail}",
+                    "tools_used": tools_used,
+                    "provider": "deterministic_mcp",
+                    "data_verified": False,
+                    "error": err_detail,
+                }
             items = data.get("items", [])
 
             if is_bn:
@@ -397,16 +552,26 @@ class AIBusinessAgent:
                     reply = f"📦 **Low Stock Alert for {shop_label}:**\n\n" + "\n".join(lines)
                 else:
                     reply = f"✅ **All inventory items at {shop_label} have healthy stock levels.**"
-            return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp"}
+            return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp", "data_verified": True}
 
         # 3. Expiry question
-        if any(w in q_lower for w in ["মেয়াদ", "মেয়াদ", "এক্সপায়ার", "এক্সপায়ার", "ঝুঁকি", "expiry", "expire", "batch"]):
+        if any(w in q_lower for w in ["মেয়াদ", "মেয়াদ", "এক্সপায়ার", "এক্সপায়ার", "ঝুঁকি", "expiry", "expire", "batch"]):
             tools_used.append("check_expiry")
             data = await mcp_client.call_tool(
                 "check_expiry",
                 {"days_ahead": 30, "reference_date": ref_date},
                 authorized_outlet_id,
             )
+            if data.get("error") or data.get("success") is False:
+                err_detail = data.get("error", "Expiry retrieval error")
+                return {
+                    "success": False,
+                    "reply": f"⚠️ মেয়াদের তথ্য আনা যায়নি: {err_detail}" if is_bn else f"⚠️ Failed to retrieve expiry audit: {err_detail}",
+                    "tools_used": tools_used,
+                    "provider": "deterministic_mcp",
+                    "data_verified": False,
+                    "error": err_detail,
+                }
             batches = data.get("batches", [])
             total_risk = data.get("total_batches_at_risk", 0)
 
@@ -510,7 +675,7 @@ class AIBusinessAgent:
                         + "\n\n".join(sections)
                         + f"\n\n{guidance}"
                     )
-            return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp"}
+            return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp", "data_verified": True}
 
         # 4. General / insights question
         tools_used.append("get_business_insights")
@@ -519,6 +684,16 @@ class AIBusinessAgent:
             {"days": 30, "reference_date": ref_date},
             authorized_outlet_id,
         )
+        if data.get("error") or data.get("success") is False:
+            err_detail = data.get("error", "Business insights retrieval error")
+            return {
+                "success": False,
+                "reply": f"⚠️ ব্যবসায়িক বিশ্লেষণ আনা যায়নি: {err_detail}" if is_bn else f"⚠️ Failed to retrieve business insights: {err_detail}",
+                "tools_used": tools_used,
+                "provider": "deterministic_mcp",
+                "data_verified": False,
+                "error": err_detail,
+            }
         fin = data.get("financial_summary", {})
         recs = data.get("actionable_recommendations", [])[:2]
 
@@ -544,7 +719,7 @@ class AIBusinessAgent:
         if error_note:
             reply += f"\n\n*(Note: Gemini live synthesis fallback activated: {error_note})*"
 
-        return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp"}
+        return {"success": True, "reply": reply, "tools_used": tools_used, "provider": "deterministic_mcp", "data_verified": True}
 
 
 # Global agent singleton

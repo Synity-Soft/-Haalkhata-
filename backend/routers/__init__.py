@@ -13,6 +13,7 @@ from backend.routers.reports import router as reports_router
 from backend.routers.auth import router as auth_router
 from backend.routers.ai import router as ai_router
 from backend.routers.cold_start import router as cold_start_router
+from backend.routers.ledger import router as ledger_router
 
 __all__ = [
     "health_router",
@@ -26,4 +27,5 @@ __all__ = [
     "auth_router",
     "ai_router",
     "cold_start_router",
+    "ledger_router",
 ]

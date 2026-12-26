@@ -13,7 +13,7 @@ Exposes `POST /api/ai/chat` integrating:
 import logging
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -40,27 +40,49 @@ class ChatResponse(BaseModel):
     outlet_id: str
     outlet_name: Optional[str] = None
     provider: Optional[str] = "gemini_live"
+    data_verified: bool = True
+    gemini_configured: bool = False
     error: Optional[str] = None
 
 
 @router.get("/health")
-def ai_health():
-    """Diagnostic health check for the AI Copilot router."""
+def ai_health(probe: bool = Query(default=False, description="Optionally probe Gemini API reachability.")):
+    """Diagnostic health check distinguishing backend, AI service, Gemini config, and reachability."""
     import os
     mcp_url = os.getenv("MCP_SERVER_URL", "in_process")
+    gemini_configured = bool(ai_agent.client is not None)
+    gemini_reachable: Optional[bool] = None
+    gemini_status = "configured_untested" if gemini_configured else "not_configured"
+    probe_error: Optional[str] = None
+
+    if probe:
+        probe_res = ai_agent.probe_gemini()
+        gemini_configured = bool(probe_res["gemini_configured"])
+        gemini_reachable = bool(probe_res["gemini_reachable"])
+        gemini_status = str(probe_res["gemini_status"])
+        probe_error = probe_res.get("error")
+
+    overall_status = "healthy" if (gemini_configured and (gemini_reachable is not False)) else "degraded"
     return {
-        "status": "healthy",
+        "status": overall_status,
+        "backend_available": True,
+        "ai_service_initialized": True,
+        "gemini_configured": gemini_configured,
+        "gemini_reachable": gemini_reachable,
+        "gemini_status": gemini_status,
+        "deterministic_fallback_ready": True,
         "service": "ai_copilot",
         "chat_endpoint": "/api/ai/chat",
-        "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
+        "model": os.getenv("GEMINI_MODEL", ai_agent.model_name),
         "mcp_server": mcp_url,
+        "error": probe_error,
     }
 
 
 @router.get("/status")
-def ai_status():
+def ai_status(probe: bool = Query(default=False)):
     """Alias for health status check."""
-    return ai_health()
+    return ai_health(probe=probe)
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -115,6 +137,9 @@ async def ai_chat(
             outlet_id=outlet.outlet_id,
             outlet_name=outlet.outlet_name,
             provider=result.get("provider", "gemini_live"),
+            data_verified=bool(result.get("data_verified", True)),
+            gemini_configured=bool(ai_agent.client is not None),
+            error=result.get("error"),
         )
     except Exception as e:
         logger.error(f"Error processing AI chat request: {e}", exc_info=True)
@@ -124,5 +149,8 @@ async def ai_chat(
             tools_used=[],
             outlet_id=outlet.outlet_id,
             outlet_name=outlet.outlet_name,
+            provider="error",
+            data_verified=False,
+            gemini_configured=bool(ai_agent.client is not None),
             error=str(e),
         )

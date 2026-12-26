@@ -82,6 +82,15 @@ class DashboardSummaryResponse(BaseModel):
         default_factory=list,
         description="Top-selling products over the reporting period"
     )
+    customer_dues_total_bdt: float = Field(default=0.0, description="Authoritative total unpaid customer receivables")
+    customer_dues_opening_bdt: float = Field(default=0.0, description="Unpaid opening-balance customer receivables")
+    customer_dues_subsequent_bdt: float = Field(default=0.0, description="Unpaid post-onboarding customer receivables")
+    supplier_dues_total_bdt: float = Field(default=0.0, description="Authoritative total unpaid supplier payables")
+    supplier_dues_opening_bdt: float = Field(default=0.0, description="Unpaid opening-balance supplier payables")
+    expenses_period_bdt: float = Field(default=0.0, description="Operating expenses within the reporting period")
+    expenses_total_bdt: float = Field(default=0.0, description="Total recorded shop operating expenses")
+    expenses_opening_bdt: float = Field(default=0.0, description="Opening-balance expense entries")
+    business_start_date: Optional[str] = Field(default=None, description="Configured business starting date (YYYY-MM-DD)")
 
 
 # -----------------------------------------------------------------------------
@@ -149,9 +158,11 @@ class ExpiryBatchItem(BaseModel):
     category: str = Field(description="Product category")
     unit: str = Field(description="Unit of measurement")
     remaining_quantity: float = Field(description="Unsold stock remaining in this batch")
+    batch_received_date: Optional[str] = Field(default=None, description="Date batch was received (YYYY-MM-DD)")
     expiry_date: str = Field(description="Expiration date (YYYY-MM-DD)")
     days_remaining: int = Field(description="Calendar days remaining until expiry (negative if already expired)")
     unit_cost_bdt: float = Field(description="Purchase cost per unit in BDT")
+    selling_price_bdt: Optional[float] = Field(default=None, description="Selling price per unit in BDT")
     total_cost_exposure_bdt: float = Field(description="Total financial exposure in BDT (remaining_quantity * unit_cost)")
     status: str = Field(description="'upcoming' if expiry is in future, 'expired' if past expiration")
 

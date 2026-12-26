@@ -38,6 +38,9 @@ from backend.models import (
     InventoryBatch,
     Sale,
     WastageRecord,
+    CustomerCredit,
+    SupplierDue,
+    ShopExpense,
 )
 from backend.security import (
     hash_password,
@@ -67,6 +70,7 @@ class BranchInput(BaseModel):
     business_size: Optional[str] = None
     has_refrigeration: bool = False
     outlet_type: Optional[str] = "Grocery shop"
+    business_start_date: Optional[str] = None
 
 
 class BranchSummary(BaseModel):
@@ -84,6 +88,7 @@ class BranchSummary(BaseModel):
     business_size: Optional[str] = None
     has_refrigeration: bool = False
     initial_budget_bdt: Optional[float] = None
+    business_start_date: Optional[str] = None
     role: str
     is_primary: bool
 
@@ -121,6 +126,7 @@ class RegisterRequest(BaseModel):
     business_size: Optional[str] = None
     has_refrigeration: bool = False
     initial_budget_bdt: Optional[float] = None
+    business_start_date: Optional[str] = None
     branches: Optional[List[BranchInput]] = None
 
 
@@ -264,6 +270,194 @@ def _seed_demo_outlet_inventory_if_empty(db: Session, demo_outlet_id: str, tag: 
     db.flush()
 
 
+def _seed_demo_outlet_ledger_if_empty(
+    db: Session, demo_outlet_id: str, demo_user_id: str, tag: str
+) -> None:
+    """
+    Populate isolated demo financial ledger (customer credits, supplier payables,
+    and operating expenses) exclusively for OUT-DEMO-OWNER / OUT-DEMO-ADMIN.
+    Never seeds ordinary user accounts or OUT001-OUT200 benchmark outlets.
+    """
+    if not demo_outlet_id.startswith("OUT-DEMO-"):
+        return
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    today_d = date.today()
+
+    has_credits = db.execute(
+        select(CustomerCredit.credit_id)
+        .where(CustomerCredit.outlet_id == demo_outlet_id)
+        .limit(1)
+    ).scalar_one_or_none()
+    if not has_credits:
+        demo_credits = [
+            CustomerCredit(
+                credit_id=f"DEMO-{tag}-CRD-01",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-crd-01",
+                customer_name="করিম সাহেব",
+                customer_phone="01712-345678",
+                original_amount_poisha=425000,
+                paid_amount_poisha=0,
+                remaining_amount_poisha=425000,
+                description="মাসিক চাল, সয়াবিন তেল ও ডাল বাকি",
+                due_date=today_d + timedelta(days=5),
+                is_paid=False,
+                is_opening_balance=False,
+                sms_count=1,
+                last_sms_sent_at=now_iso,
+                version=1,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=7)).isoformat(),
+                updated_at=now_iso,
+            ),
+            CustomerCredit(
+                credit_id=f"DEMO-{tag}-CRD-02",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-crd-02",
+                customer_name="রহিমা খাতুন",
+                customer_phone="01612-987654",
+                original_amount_poisha=185000,
+                paid_amount_poisha=50000,
+                remaining_amount_poisha=135000,
+                description="চিনি, আটা ও মসলা বাকি",
+                due_date=today_d - timedelta(days=2),
+                is_paid=False,
+                is_opening_balance=False,
+                sms_count=0,
+                version=1,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=12)).isoformat(),
+                updated_at=now_iso,
+            ),
+            CustomerCredit(
+                credit_id=f"DEMO-{tag}-CRD-03",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-crd-03",
+                customer_name="তানভীর হোসেন",
+                customer_phone="01845-234567",
+                original_amount_poisha=95000,
+                paid_amount_poisha=95000,
+                remaining_amount_poisha=0,
+                description="বিস্কুট ও চা বাকি",
+                due_date=today_d - timedelta(days=5),
+                is_paid=True,
+                is_opening_balance=False,
+                sms_count=0,
+                version=2,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=20)).isoformat(),
+                updated_at=now_iso,
+                paid_at=(datetime.now(timezone.utc) - timedelta(days=4)).isoformat(),
+            ),
+        ]
+        db.add_all(demo_credits)
+
+    has_dues = db.execute(
+        select(SupplierDue.due_id)
+        .where(SupplierDue.outlet_id == demo_outlet_id)
+        .limit(1)
+    ).scalar_one_or_none()
+    if not has_dues:
+        demo_dues = [
+            SupplierDue(
+                due_id=f"DEMO-{tag}-DUE-01",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-due-01",
+                supplier_name="তারেক মাহমুদ (এরিয়া ম্যানেজার)",
+                company_name="মেঘনা গ্রুপ (ফ্রেশ ডিস্ট্রিবিউশন)",
+                supplier_phone="01711-234567",
+                amount_poisha=1850000,
+                paid_amount_poisha=1000000,
+                remaining_amount_poisha=850000,
+                due_date=today_d + timedelta(days=5),
+                status="partial",
+                is_opening_balance=False,
+                note="সয়াবিন তেল ও ময়দা চালানের বকেয়া",
+                version=1,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=10)).isoformat(),
+                updated_at=now_iso,
+            ),
+            SupplierDue(
+                due_id=f"DEMO-{tag}-DUE-02",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-due-02",
+                supplier_name="সোহেল রানা",
+                company_name="সিটি গ্রুপ (তীর ডিলার)",
+                supplier_phone="01912-345678",
+                amount_poisha=950000,
+                paid_amount_poisha=0,
+                remaining_amount_poisha=950000,
+                due_date=today_d + timedelta(days=3),
+                status="unpaid",
+                is_opening_balance=False,
+                note="চিনি ও ডাল সরবরাহের পাওনা",
+                version=1,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=6)).isoformat(),
+                updated_at=now_iso,
+            ),
+        ]
+        db.add_all(demo_dues)
+
+    has_expenses = db.execute(
+        select(ShopExpense.expense_id)
+        .where(ShopExpense.outlet_id == demo_outlet_id)
+        .limit(1)
+    ).scalar_one_or_none()
+    if not has_expenses:
+        demo_expenses = [
+            ShopExpense(
+                expense_id=f"DEMO-{tag}-EXP-01",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-exp-01",
+                category="rent",
+                title="দোকান ভাড়া (চলতি মাস)",
+                amount_poisha=800000,
+                expense_date=today_d - timedelta(days=15),
+                is_opening_balance=False,
+                note="মার্কেট মালিক সমিতিকে পরিশোধ",
+                version=1,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=15)).isoformat(),
+                updated_at=now_iso,
+            ),
+            ShopExpense(
+                expense_id=f"DEMO-{tag}-EXP-02",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-exp-02",
+                category="utility",
+                title="বিদ্যুৎ বিল ও ডেসকো চার্জ",
+                amount_poisha=145000,
+                expense_date=today_d - timedelta(days=5),
+                is_opening_balance=False,
+                note="দোকান বিদ্যুৎ বিল",
+                version=1,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=5)).isoformat(),
+                updated_at=now_iso,
+            ),
+            ShopExpense(
+                expense_id=f"DEMO-{tag}-EXP-03",
+                outlet_id=demo_outlet_id,
+                user_id=demo_user_id,
+                idempotency_key=f"demo-seed-{tag}-exp-03",
+                category="transport",
+                title="মোকাম থেকে ভ্যান ও কুলি খরচ",
+                amount_poisha=60000,
+                expense_date=today_d - timedelta(days=2),
+                is_opening_balance=False,
+                note="চাল ও তেলের বস্তা আনয়ন",
+                version=1,
+                created_at=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+                updated_at=now_iso,
+            ),
+        ]
+        db.add_all(demo_expenses)
+    db.flush()
+
+
 def seed_default_users_if_needed(db: Session):
     """
     Ensure default demo accounts exist on every new deployment.
@@ -324,7 +518,9 @@ def seed_default_users_if_needed(db: Session):
                     created_at=datetime.now(timezone.utc).isoformat(),
                 ))
 
+        demo_user_row = existing or db.execute(select(User).where(User.username == username)).scalar_one()
         _seed_demo_outlet_inventory_if_empty(db, demo_outlet_id, tag)
+        _seed_demo_outlet_ledger_if_empty(db, demo_outlet_id, demo_user_row.id, tag)
     db.commit()
 
 
@@ -355,6 +551,11 @@ def get_user_branch_summaries(user_id: str, db: Session) -> List[BranchSummary]:
             initial_budget_bdt=(
                 round(o.initial_budget_poisha / 100.0, 2)
                 if o.initial_budget_poisha is not None
+                else None
+            ),
+            business_start_date=(
+                o.business_start_date.isoformat()
+                if getattr(o, "business_start_date", None) is not None
                 else None
             ),
             role=uo.role,
@@ -529,6 +730,17 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
         # Ensure Outlet record exists in DB
         existing_outlet = db.execute(select(Outlet).where(Outlet.outlet_id == outlet_id)).scalar_one_or_none()
         if not existing_outlet:
+            parsed_start_date = None
+            raw_bsd = b.business_start_date if b.business_start_date is not None else req.business_start_date
+            if raw_bsd and str(raw_bsd).strip():
+                try:
+                    parsed_start_date = date.fromisoformat(str(raw_bsd).strip())
+                except ValueError as exc:
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"Invalid business_start_date '{raw_bsd}'. Expected YYYY-MM-DD.",
+                    ) from exc
             new_outlet = Outlet(
                 outlet_id=outlet_id,
                 outlet_name=b.name,
@@ -544,6 +756,7 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
                 area_type=b_area_type,
                 has_refrigeration=bool(b.has_refrigeration or req.has_refrigeration),
                 initial_budget_poisha=budget_poisha if idx == 0 else None,
+                business_start_date=parsed_start_date,
             )
             db.add(new_outlet)
             db.flush()

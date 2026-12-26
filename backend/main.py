@@ -50,6 +50,7 @@ from backend.routers import (
     auth_router,
     ai_router,
     cold_start_router,
+    ledger_router,
 )
 from ml.inference.prediction_service import get_prediction_service
 from ml.api.schemas import RootResponse
@@ -177,12 +178,19 @@ async def custom_http_exception_handler(request: Request, exc: HTTPException):
         error_type = "NOT_FOUND"
     elif exc.status_code == 400:
         error_type = "INVALID_REQUEST"
+    elif exc.status_code == 401:
+        error_type = "UNAUTHORIZED"
+    elif exc.status_code == 403:
+        error_type = "FORBIDDEN"
+    elif exc.status_code == 409:
+        error_type = "CONFLICT"
     elif exc.status_code == 503:
         error_type = "SERVICE_UNAVAILABLE"
 
+    detail_val = exc.detail if isinstance(exc.detail, (str, dict, list)) else str(exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
-        content={"success": False, "error_type": error_type, "detail": str(exc.detail)},
+        content={"success": False, "error_type": error_type, "detail": detail_val},
     )
 
 
@@ -225,6 +233,7 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(ai_router, prefix="/api")
 app.include_router(ai_router)  # Route alias: permits both /api/ai/chat and /ai/chat
 app.include_router(cold_start_router)
+app.include_router(ledger_router)
 
 
 

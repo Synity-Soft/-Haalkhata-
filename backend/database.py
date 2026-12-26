@@ -69,6 +69,7 @@ def ensure_phase3_schema_columns(target_engine=engine) -> None:
             ("zone_id", "VARCHAR(16)"),
             ("zone_name", "VARCHAR(64)"),
             ("initial_budget_poisha", "INTEGER"),
+            ("business_start_date", "DATE"),
         ],
     }
 
@@ -106,6 +107,107 @@ def ensure_phase3_schema_columns(target_engine=engine) -> None:
         conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_starter_app_user_id ON starter_assortment_applications (user_id)"
         ))
+
+        # Hybrid Financial Ledger additive tables (non-destructive)
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS customer_credits (
+                credit_id VARCHAR(48) PRIMARY KEY,
+                outlet_id VARCHAR(32) NOT NULL REFERENCES outlets(outlet_id) ON DELETE CASCADE,
+                user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                idempotency_key VARCHAR(64) NOT NULL,
+                customer_name VARCHAR(128) NOT NULL,
+                customer_phone VARCHAR(32),
+                original_amount_poisha INTEGER NOT NULL,
+                paid_amount_poisha INTEGER NOT NULL DEFAULT 0,
+                remaining_amount_poisha INTEGER NOT NULL,
+                description VARCHAR(256),
+                due_date DATE,
+                is_paid BOOLEAN NOT NULL DEFAULT 0,
+                is_opening_balance BOOLEAN NOT NULL DEFAULT 0,
+                opening_balance_date DATE,
+                last_sms_sent_at VARCHAR(32),
+                sms_count INTEGER NOT NULL DEFAULT 0,
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at VARCHAR(32) NOT NULL,
+                updated_at VARCHAR(32) NOT NULL,
+                paid_at VARCHAR(32),
+                UNIQUE (outlet_id, idempotency_key)
+            )
+        """))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_customer_credits_outlet_id ON customer_credits (outlet_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_customer_credits_user_id ON customer_credits (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_customer_credit_outlet_paid ON customer_credits (outlet_id, is_paid)"))
+
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS supplier_dues (
+                due_id VARCHAR(48) PRIMARY KEY,
+                outlet_id VARCHAR(32) NOT NULL REFERENCES outlets(outlet_id) ON DELETE CASCADE,
+                user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                idempotency_key VARCHAR(64) NOT NULL,
+                supplier_name VARCHAR(128) NOT NULL,
+                company_name VARCHAR(128) NOT NULL,
+                supplier_phone VARCHAR(32),
+                amount_poisha INTEGER NOT NULL,
+                paid_amount_poisha INTEGER NOT NULL DEFAULT 0,
+                remaining_amount_poisha INTEGER NOT NULL,
+                due_date DATE,
+                status VARCHAR(16) NOT NULL DEFAULT 'unpaid',
+                is_opening_balance BOOLEAN NOT NULL DEFAULT 0,
+                opening_balance_date DATE,
+                note VARCHAR(256),
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at VARCHAR(32) NOT NULL,
+                updated_at VARCHAR(32) NOT NULL,
+                UNIQUE (outlet_id, idempotency_key)
+            )
+        """))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_supplier_dues_outlet_id ON supplier_dues (outlet_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_supplier_dues_user_id ON supplier_dues (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_supplier_due_outlet_status ON supplier_dues (outlet_id, status)"))
+
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS shop_expenses (
+                expense_id VARCHAR(48) PRIMARY KEY,
+                outlet_id VARCHAR(32) NOT NULL REFERENCES outlets(outlet_id) ON DELETE CASCADE,
+                user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                idempotency_key VARCHAR(64) NOT NULL,
+                category VARCHAR(32) NOT NULL,
+                title VARCHAR(160) NOT NULL,
+                amount_poisha INTEGER NOT NULL,
+                expense_date DATE NOT NULL,
+                is_opening_balance BOOLEAN NOT NULL DEFAULT 0,
+                note VARCHAR(256),
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at VARCHAR(32) NOT NULL,
+                updated_at VARCHAR(32) NOT NULL,
+                UNIQUE (outlet_id, idempotency_key)
+            )
+        """))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_shop_expenses_outlet_id ON shop_expenses (outlet_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_shop_expenses_user_id ON shop_expenses (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_shop_expense_outlet_date ON shop_expenses (outlet_id, expense_date)"))
+
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS ledger_transactions (
+                tx_id VARCHAR(48) PRIMARY KEY,
+                outlet_id VARCHAR(32) NOT NULL REFERENCES outlets(outlet_id) ON DELETE CASCADE,
+                user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                idempotency_key VARCHAR(64) NOT NULL,
+                request_hash VARCHAR(64) NOT NULL,
+                entity_type VARCHAR(32) NOT NULL,
+                entity_id VARCHAR(48) NOT NULL,
+                action VARCHAR(32) NOT NULL,
+                amount_poisha INTEGER NOT NULL,
+                is_opening_balance BOOLEAN NOT NULL DEFAULT 0,
+                response_json TEXT,
+                note VARCHAR(256),
+                created_at VARCHAR(32) NOT NULL,
+                UNIQUE (outlet_id, idempotency_key)
+            )
+        """))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ledger_transactions_outlet_id ON ledger_transactions (outlet_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ledger_transactions_user_id ON ledger_transactions (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ledger_tx_outlet_entity ON ledger_transactions (outlet_id, entity_type, entity_id)"))
 
 
 # Apply additive schema updates if the local persistent SQLite DB already exists

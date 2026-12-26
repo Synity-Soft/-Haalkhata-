@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models import Outlet, Product, OutletProduct, InventoryBatch, Sale
 from backend.security import verify_outlet_access
+from backend.services.ledger_service import get_ledger_summary
 from backend.schemas.business import (
     DashboardSummaryResponse,
     DashboardReportingPeriod,
@@ -234,6 +235,8 @@ def get_dashboard_summary(
         for r in top_rows
     ]
 
+    ledger_summary = get_ledger_summary(db=db, outlet=outlet)
+
     return DashboardSummaryResponse(
         outlet_id=clean_outlet,
         outlet_name=outlet.outlet_name,
@@ -260,4 +263,13 @@ def get_dashboard_summary(
         gross_profit_bdt=round((sales_poisha - cogs_poisha) / 100.0, 2),
         cash_sales_bdt=round(cash_poisha / 100.0, 2),
         top_selling_products=top_products,
+        customer_dues_total_bdt=ledger_summary.customer_dues_total_bdt,
+        customer_dues_opening_bdt=ledger_summary.customer_dues_opening_bdt,
+        customer_dues_subsequent_bdt=ledger_summary.customer_dues_subsequent_bdt,
+        supplier_dues_total_bdt=ledger_summary.supplier_dues_total_bdt,
+        supplier_dues_opening_bdt=ledger_summary.supplier_dues_opening_bdt,
+        expenses_period_bdt=ledger_summary.expenses_subsequent_bdt,
+        expenses_total_bdt=ledger_summary.expenses_total_bdt,
+        expenses_opening_bdt=ledger_summary.expenses_opening_bdt,
+        business_start_date=ledger_summary.business_start_date,
     )

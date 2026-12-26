@@ -52,6 +52,7 @@ class Outlet(Base):
     has_refrigeration: Mapped[bool] = mapped_column(Boolean, default=False)
     has_pos_system: Mapped[bool] = mapped_column(Boolean, default=False)
     established_year: Mapped[Optional[int]] = mapped_column(Integer)
+    business_start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
     # Relationships
     outlet_products: Mapped[List["OutletProduct"]] = relationship(
@@ -405,5 +406,141 @@ class StarterAssortmentApplication(Base):
     __table_args__ = (
         UniqueConstraint("outlet_id", "idempotency_key", name="uq_starter_app_outlet_idem"),
         UniqueConstraint("outlet_id", "snapshot_id", name="uq_starter_app_outlet_snapshot"),
+    )
+
+
+class CustomerCredit(Base):
+    """
+    Outlet-scoped customer receivable / Baki Khata record with integer poisha,
+    opening-balance provenance, idempotency, and optimistic version concurrency.
+    """
+    __tablename__ = "customer_credits"
+
+    credit_id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    outlet_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("outlets.outlet_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    customer_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    customer_phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    original_amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False)
+    paid_amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    remaining_amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    is_paid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    is_opening_balance: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    opening_balance_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    last_sms_sent_at: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    sms_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
+    paid_at: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("outlet_id", "idempotency_key", name="uq_customer_credit_outlet_idem"),
+        Index("ix_customer_credit_outlet_paid", "outlet_id", "is_paid"),
+    )
+
+
+class SupplierDue(Base):
+    """
+    Outlet-scoped supplier / distributor payable record with integer poisha,
+    opening-balance provenance, idempotency, and optimistic version concurrency.
+    """
+    __tablename__ = "supplier_dues"
+
+    due_id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    outlet_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("outlets.outlet_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    supplier_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    company_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    supplier_phone: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False)
+    paid_amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    remaining_amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="unpaid", index=True)
+    is_opening_balance: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    opening_balance_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    note: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("outlet_id", "idempotency_key", name="uq_supplier_due_outlet_idem"),
+        Index("ix_supplier_due_outlet_status", "outlet_id", "status"),
+    )
+
+
+class ShopExpense(Base):
+    """
+    Outlet-scoped shop operating expense record with integer poisha,
+    opening-balance distinction, idempotency, and optimistic version concurrency.
+    """
+    __tablename__ = "shop_expenses"
+
+    expense_id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    outlet_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("outlets.outlet_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False)
+    expense_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    is_opening_balance: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    note: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("outlet_id", "idempotency_key", name="uq_shop_expense_outlet_idem"),
+        Index("ix_shop_expense_outlet_date", "outlet_id", "expense_date"),
+    )
+
+
+class LedgerTransaction(Base):
+    """
+    Audit & idempotency log for hybrid financial ledger mutations (credits, payments,
+    supplier dues, expenses, and opening balance initialization).
+    """
+    __tablename__ = "ledger_transactions"
+
+    tx_id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    outlet_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("outlets.outlet_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    entity_id: Mapped[str] = mapped_column(String(48), nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    amount_poisha: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_opening_balance: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    response_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    note: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("outlet_id", "idempotency_key", name="uq_ledger_tx_outlet_idem"),
+        Index("ix_ledger_tx_outlet_entity", "outlet_id", "entity_type", "entity_id"),
     )
 

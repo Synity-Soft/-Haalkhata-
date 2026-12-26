@@ -8,13 +8,14 @@ Never recommends selling expired goods.
 """
 
 from datetime import date, timedelta
+import uuid
 from typing import Optional, List
 from fastapi import APIRouter, Depends, Query, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
-from backend.models import Outlet, Product, InventoryBatch
+from backend.models import Outlet, Product, InventoryBatch, WastageRecord
 from backend.security import verify_outlet_access
 from backend.schemas.business import (
     ExpiryBatchesResponse,
@@ -82,8 +83,10 @@ def get_expiry_batches(
                 Product.category,
                 Product.unit,
                 InventoryBatch.remaining_quantity,
+                InventoryBatch.batch_received_date,
                 InventoryBatch.expiry_date,
                 InventoryBatch.purchase_cost_per_unit_poisha,
+                InventoryBatch.selling_price_per_unit_poisha,
             )
             .join(Product, InventoryBatch.product_id == Product.product_id)
             .where(InventoryBatch.outlet_id == clean_outlet)
@@ -113,9 +116,11 @@ def get_expiry_batches(
                     category=r.category,
                     unit=r.unit,
                     remaining_quantity=float(r.remaining_quantity),
+                    batch_received_date=r.batch_received_date.isoformat() if r.batch_received_date else None,
                     expiry_date=r.expiry_date.isoformat() if r.expiry_date else "N/A",
                     days_remaining=days_rem,
                     unit_cost_bdt=round(unit_cost, 2),
+                    selling_price_bdt=round(r.selling_price_per_unit_poisha / 100.0, 2) if r.selling_price_per_unit_poisha else None,
                     total_cost_exposure_bdt=round(exposure, 2),
                     status="upcoming",
                 )
@@ -136,8 +141,10 @@ def get_expiry_batches(
                 Product.category,
                 Product.unit,
                 InventoryBatch.remaining_quantity,
+                InventoryBatch.batch_received_date,
                 InventoryBatch.expiry_date,
                 InventoryBatch.purchase_cost_per_unit_poisha,
+                InventoryBatch.selling_price_per_unit_poisha,
             )
             .join(Product, InventoryBatch.product_id == Product.product_id)
             .where(InventoryBatch.outlet_id == clean_outlet)
@@ -165,9 +172,11 @@ def get_expiry_batches(
                     category=r.category,
                     unit=r.unit,
                     remaining_quantity=float(r.remaining_quantity),
+                    batch_received_date=r.batch_received_date.isoformat() if r.batch_received_date else None,
                     expiry_date=r.expiry_date.isoformat() if r.expiry_date else "N/A",
                     days_remaining=days_rem,
                     unit_cost_bdt=round(unit_cost, 2),
+                    selling_price_bdt=round(r.selling_price_per_unit_poisha / 100.0, 2) if r.selling_price_per_unit_poisha else None,
                     total_cost_exposure_bdt=round(exposure, 2),
                     status="expired",
                 )
@@ -187,3 +196,58 @@ def get_expiry_batches(
         upcoming_batches=upcoming_items,
         expired_batches=expired_items,
     )
+
+
+@router.post(
+    "/batches/{batch_id}/quarantine",
+    summary="Quarantine Expired Batch & Log Wastage",
+    description="Quarantines an expired or expiring-today batch, zeroing sellable stock and recording wastage in SQLite.",
+)
+def quarantine_expired_batch(
+    batch_id: str,
+    outlet: Outlet = Depends(verify_outlet_access),
+    db: Session = Depends(get_db),
+):
+    batch = db.execute(
+        select(InventoryBatch)
+        .where(InventoryBatch.batch_id == batch_id.strip())
+        .where(InventoryBatch.outlet_id == outlet.outlet_id)
+    ).scalar_one_or_none()
+    if not batch:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Batch '{batch_id}' not found for outlet '{outlet.outlet_id}'.",
+        )
+    if batch.remaining_quantity <= 0:
+        return {
+            "success": True,
+            "batch_id": batch.batch_id,
+            "outlet_id": outlet.outlet_id,
+            "wasted_quantity": 0,
+            "batch_status": batch.batch_status,
+        }
+
+    wasted_qty = int(batch.remaining_quantity)
+    unit_cost = int(batch.purchase_cost_per_unit_poisha)
+    db.add(WastageRecord(
+        wastage_id=f"WST-{uuid.uuid4().hex[:12].upper()}",
+        outlet_id=outlet.outlet_id,
+        product_id=batch.product_id,
+        batch_id=batch.batch_id,
+        wastage_date=date.today(),
+        wasted_quantity=wasted_qty,
+        wastage_reason="Expired stock quarantined",
+        unit_cost_poisha=unit_cost,
+        total_wastage_value_poisha=wasted_qty * unit_cost,
+    ))
+    batch.remaining_quantity = 0
+    batch.batch_status = "Quarantined"
+    db.commit()
+    return {
+        "success": True,
+        "batch_id": batch.batch_id,
+        "outlet_id": outlet.outlet_id,
+        "wasted_quantity": wasted_qty,
+        "wastage_value_bdt": round((wasted_qty * unit_cost) / 100.0, 2),
+        "batch_status": batch.batch_status,
+    }

@@ -1,33 +1,41 @@
-// Dashboard page: overview, key metrics, urgent actions, and quick insights
+// Dashboard page: redesigned Editorial Bento UI powered by real SQLite backend + Dexie offline infrastructure
 import { useMemo, useState, useEffect, useCallback } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
-  Package,
   AlertTriangle,
-  Clock,
-  TrendingUp,
-  TrendingDown,
-  ShoppingBag,
-  ArrowRight,
-  CheckCircle2,
+  ArrowUpRight,
+  Bot,
   Calendar,
-  ShoppingCart,
-  Tag,
+  CalendarClock,
+  Clock,
   CreditCard,
-  Volume2,
-  Sparkles,
-  Server,
   Layers,
-  Store,
   Mic,
-  DollarSign,
+  Package,
+  ShoppingCart,
+  Sparkles,
+  Store,
+  Tag,
+  TrendingDown,
+  TrendingUp,
+  Volume2,
   Wallet,
 } from 'lucide-react'
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { format, subDays, startOfWeek, startOfMonth } from 'date-fns'
 import { useLang } from '@/i18n'
 import { useAuth } from '@/context/AuthContext'
-import { useTheme } from '@/providers/ThemeProvider'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import {
@@ -46,11 +54,10 @@ import {
   hydrateOutletLedgerFromServer,
 } from '@/lib/sync'
 import { calculateBatchRisk, calcExpiryStats } from '@/engines/expiry'
-import { calcPurchaseSuggestion } from '@/engines/purchase'
 import { getUpcomingFestivals } from '@/engines/festival'
-import { Card, Badge, SoftIcon, ProductIcon, DemoBadge } from '@/components/ui'
-import { greetingTime, getRiskBadgeColor, getProductName } from '@/lib/utils'
-import { TimeScene, SpringTabs, type TabItem, AnimatedNumber, Sparkline, StockBar, ProgressRing } from '@/components/motion'
+import { Button, DashboardSkeleton, DemoBadge, ProductIcon } from '@/components/ui'
+import { greetingTime, getProductName } from '@/lib/utils'
+import { CountUp, ProgressRing, StockBar } from '@/components/motion'
 import { QuickSaleModal } from '@/components/sales/QuickSaleModal'
 import { VoiceBookkeepingModal } from '@/components/voice/VoiceBookkeepingModal'
 import { toBengaliDigits, formatBengaliCurrency } from '@/lib/bn'
@@ -64,12 +71,14 @@ import {
 } from '@/lib/api'
 import type { BatchWithRisk, Product, Expense, Credit, SupplierDue } from '@/types'
 
+const CATEGORY_COLORS = ['#D9AD35', '#39865A', '#C58A28', '#4D7C8A', '#8C6239', '#B94A42']
+
 export default function Dashboard() {
   const { t, lang, formatNum } = useLang()
   const { user, invalidateSession } = useAuth()
-  const { isDark } = useTheme()
-  const { currentShop } = useShopContext()
+  const { currentShop, shops, setCurrentShop } = useShopContext()
   const isOnline = useOnlineStatus()
+  const navigate = useNavigate()
 
   const [periodTab, setPeriodTab] = useState<'today' | 'week' | 'month'>('today')
   const [quickSaleOpen, setQuickSaleOpen] = useState(false)
@@ -91,9 +100,8 @@ export default function Dashboard() {
   const supplierDues = rawSupplierDues || []
   const expenses = rawExpenses || []
 
-  // Backend Integration State (Stage 4.9 + Phase 2 Authoritative SQLite Sync)
+  // Authoritative SQLite Backend State
   const outletId = getAuditedOutletId(shopId)
-  const isBackendAuth = Boolean(outletId && api.getAuthToken())
   const [backendSummary, setBackendSummary] = useState<DashboardSummaryResponse | null>(null)
   const [backendTrend, setBackendTrend] = useState<SalesTrendResponse | null>(null)
   const [backendReorders, setBackendReorders] = useState<ReorderRecommendationItem[] | null>(null)
@@ -117,7 +125,7 @@ export default function Dashboard() {
       const [summaryRes, trendRes, invRes, reorderRes] = await Promise.all([
         api.dashboardSummary(outletId),
         api.salesTrend(outletId, { days: 7 }).catch(() => null),
-        api.outletInventory(outletId, { limit: 12 }).catch(() => null),
+        api.outletInventory(outletId, { limit: 40 }).catch(() => null),
         api.getAuthToken()
           ? api.reorderRecommendations(outletId, { planning_days: 7, safety_stock_days: 3 }).catch(() => null)
           : Promise.resolve(null),
@@ -163,34 +171,16 @@ export default function Dashboard() {
     ? 'backend'
     : 'local'
 
-  // Real-time ticking clock for dashboard scenario
-  const [liveClock, setLiveClock] = useState(() => {
-    return new Date().toLocaleTimeString(lang === 'bn' ? 'bn-BD' : 'en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true,
-    })
-  })
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setLiveClock(
-        new Date().toLocaleTimeString(lang === 'bn' ? 'bn-BD' : 'en-US', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: true,
-        })
-      )
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [lang])
-
-  // Greeting
   const timeOfDay = greetingTime()
   const greeting = (t.dashboard.greeting as any)[timeOfDay] || (lang === 'bn' ? 'শুভ দিন' : 'Welcome')
   const todayFormatted = format(new Date(), 'EEEE, d MMMM yyyy')
+  const formatMoney = useCallback(
+    (v: number) =>
+      lang === 'bn'
+        ? formatBengaliCurrency(Math.round(v))
+        : `৳${Math.round(v).toLocaleString('en-US')}`,
+    [lang]
+  )
 
   // Hybrid ledger breakdowns (verified SQLite + user-scoped Dexie PENDING deltas)
   const creditHybrid = useMemo(
@@ -206,7 +196,6 @@ export default function Dashboard() {
     [expenses, outboxEntries]
   )
 
-  // Total Unpaid Credit (verified backend ledger + pending local delta)
   const totalCreditUnpaid = useMemo(() => {
     if (backendSummary && backendSummary.customer_dues_total_bdt !== undefined) {
       return Math.max(0, Math.round(backendSummary.customer_dues_total_bdt + creditHybrid.pendingDeltaBdt))
@@ -221,7 +210,7 @@ export default function Dashboard() {
     return Math.round(supplierHybrid.estimatedTotalBdt)
   }, [backendSummary, supplierHybrid])
 
-  // Expiry risk analysis for all batches
+  // Expiry risk analysis for offline/local batches
   const batchesWithRisk = useMemo<BatchWithRisk[]>(() => {
     if (!products.length || !batches.length) return []
     const prodMap = new Map(products.map((p) => [p.id, p]))
@@ -248,7 +237,6 @@ export default function Dashboard() {
 
   const expiryStats = useMemo(() => calcExpiryStats(batchesWithRisk), [batchesWithRisk])
 
-  // Low stock products
   const lowStockProducts = useMemo(() => {
     return products.filter((p) => {
       const pBatches = batches.filter((b) => b.productId === p.id && !b.deleted)
@@ -257,43 +245,28 @@ export default function Dashboard() {
     })
   }, [products, batches])
 
-  // Sales totals by selected SpringTab (today / week / month)
   const { salesTotal: localSalesTotal, transactionCount: localTransactionCount } = useMemo(() => {
     const now = new Date()
     const todayStr = format(now, 'yyyy-MM-dd')
-    const weekStart = startOfWeek(now, { weekStartsOn: 6 }) // Saturday in BD
+    const weekStart = startOfWeek(now, { weekStartsOn: 6 })
     const monthStart = startOfMonth(now)
-
     let filtered = sales
-
-    if (periodTab === 'today') {
-      filtered = sales.filter((s) => s.soldAt && s.soldAt.startsWith(todayStr))
-    } else if (periodTab === 'week') {
-      filtered = sales.filter((s) => s.soldAt && new Date(s.soldAt) >= weekStart)
-    } else {
-      filtered = sales.filter((s) => s.soldAt && new Date(s.soldAt) >= monthStart)
-    }
+    if (periodTab === 'today') filtered = sales.filter((s) => s.soldAt && s.soldAt.startsWith(todayStr))
+    else if (periodTab === 'week') filtered = sales.filter((s) => s.soldAt && new Date(s.soldAt) >= weekStart)
+    else filtered = sales.filter((s) => s.soldAt && new Date(s.soldAt) >= monthStart)
 
     const total = filtered.reduce((sum, s: any) => {
       const itemTotal = Number(s.totalAmount ?? s.totalPrice ?? (s.quantity * (s.pricePerUnit ?? s.unitPrice ?? 0))) || 0
       return sum + itemTotal
     }, 0)
 
-    return {
-      salesTotal: total,
-      transactionCount: filtered.length,
-    }
+    return { salesTotal: total, transactionCount: filtered.length }
   }, [sales, periodTab])
 
-  // Authoritative values from Backend SQLite when authenticated, falling back to Dexie only offline
   const salesTotal = useMemo(() => {
     if (backendSummary) {
-      if (periodTab === 'today') {
-        return Math.round(backendSummary.today_sales_revenue_bdt ?? 0)
-      }
-      if (periodTab === 'week' && backendTrend) {
-        return Math.round(backendTrend.total_revenue_bdt)
-      }
+      if (periodTab === 'today') return Math.round(backendSummary.today_sales_revenue_bdt ?? 0)
+      if (periodTab === 'week' && backendTrend) return Math.round(backendTrend.total_revenue_bdt)
       if (periodTab === 'week') {
         return Math.round((backendSummary.sales_revenue_bdt / Math.max(backendSummary.reporting_period?.days || 30, 1)) * 7)
       }
@@ -304,12 +277,8 @@ export default function Dashboard() {
 
   const transactionCount = useMemo(() => {
     if (backendSummary) {
-      if (periodTab === 'today') {
-        return backendSummary.today_transactions_count ?? 0
-      }
-      if (periodTab === 'week' && backendTrend) {
-        return backendTrend.total_transactions
-      }
+      if (periodTab === 'today') return backendSummary.today_transactions_count ?? 0
+      if (periodTab === 'week' && backendTrend) return backendTrend.total_transactions
       if (periodTab === 'week') {
         return Math.round((backendSummary.sales_transactions_count / Math.max(backendSummary.reporting_period?.days || 30, 1)) * 7)
       }
@@ -326,7 +295,6 @@ export default function Dashboard() {
     ? backendSummary.batches_expiring_7d
     : expiryStats.highRiskBatches
 
-  // Expenses, Cash Received, and Gross Profit derived strictly from real backend ledger & real Dexie entries (zero fake multipliers)
   const displayedExpenses = useMemo(() => {
     if (backendSummary && backendSummary.expenses_period_bdt !== undefined) {
       const base =
@@ -334,7 +302,7 @@ export default function Dashboard() {
           ? backendSummary.expenses_period_bdt
           : periodTab === 'week'
           ? (backendSummary.expenses_period_bdt / Math.max(backendSummary.reporting_period?.days || 30, 1)) * 7
-          : (backendSummary.expenses_period_bdt / Math.max(backendSummary.reporting_period?.days || 30, 1))
+          : backendSummary.expenses_period_bdt / Math.max(backendSummary.reporting_period?.days || 30, 1)
       return Math.max(0, Math.round(base + expenseHybrid.pendingDeltaBdt))
     }
     const now = new Date()
@@ -387,7 +355,6 @@ export default function Dashboard() {
         : 0
       return Math.round(salesTotal * marginRatio) - displayedExpenses
     }
-    // Without backend COGS or known product cost prices, never fabricate a 22% profit margin
     const prodMap = new Map(products.map((p) => [p.id, p]))
     const localMargin = sales.reduce((sum, s: any) => {
       if (s.deleted) return sum
@@ -399,45 +366,79 @@ export default function Dashboard() {
     return Math.round(localMargin) - displayedExpenses
   }, [backendSummary, periodTab, salesTotal, displayedExpenses, products, sales])
 
-  // Sparkline data (last 7 daily totals from backend trend when available)
-  const sparklineData = useMemo(() => {
+  const totalProductsCount = backendSummary
+    ? backendSummary.total_registered_products ?? backendInventorySample?.length ?? products.length
+    : products.length
+
+  const periodRevenueHeadline = backendSummary
+    ? Math.round(backendSummary.sales_revenue_bdt ?? 0)
+    : salesTotal
+
+  const periodGrossProfitHeadline = backendSummary
+    ? Math.round((backendSummary.gross_profit_bdt ?? 0) - Math.max(0, Math.round((backendSummary.expenses_period_bdt ?? 0) + expenseHybrid.pendingDeltaBdt)))
+    : displayedGrossProfit
+
+  const revenueMarginPct =
+    periodRevenueHeadline > 0
+      ? Math.max(0, Math.round((periodGrossProfitHeadline / periodRevenueHeadline) * 100))
+      : 0
+
+  // 7-day trend chart data
+  const salesChartData = useMemo(() => {
     if (backendTrend && backendTrend.trend && backendTrend.trend.length > 0) {
-      return backendTrend.trend.map((pt) => Math.round(pt.revenue_bdt))
+      return backendTrend.trend.map((pt) => {
+        let label = pt.date
+        try {
+          label = format(new Date(pt.date + 'T00:00:00'), 'dd MMM')
+        } catch {
+          label = pt.date
+        }
+        return { date: label, total: Math.round(pt.revenue_bdt), transactions: pt.transaction_count }
+      })
     }
-    const days = Array.from({ length: 7 }, (_, i) => {
+    return Array.from({ length: 7 }, (_, i) => {
       const d = subDays(new Date(), 6 - i)
       const dayStr = format(d, 'yyyy-MM-dd')
-      return sales
-        .filter((s) => s.soldAt && s.soldAt.startsWith(dayStr))
-        .reduce((sum, s: any) => sum + Number((s.totalAmount ?? s.totalPrice ?? (s.quantity * (s.pricePerUnit ?? s.unitPrice ?? 0))) || 0), 0)
+      const label = format(d, 'dd MMM')
+      const daySales = sales.filter((s) => s.soldAt && s.soldAt.startsWith(dayStr) && !s.deleted)
+      const total = daySales.reduce((sum, s: any) => sum + Number(s.totalAmount ?? s.totalPrice ?? (s.quantity * (s.pricePerUnit ?? s.unitPrice ?? 0))), 0)
+      return { date: label, total: Math.round(total), transactions: daySales.length }
     })
-    return days
   }, [backendTrend, sales])
 
-  // Top purchase recommendations preview
-  const purchasePreview = useMemo(() => {
-    if (!products.length) return []
-    const area = currentShop?.areaType || 'student'
-    return products
-      .map((p) => {
-        const pBatches = batches.filter((b) => b.productId === p.id && !b.deleted)
-        const currentStock = pBatches.reduce((sum, b) => sum + (b.quantity ?? (b as any).currentQuantity ?? 0), 0)
-        const pSales = sales.filter((s) => s.productId === p.id)
-        return calcPurchaseSuggestion({
-          product: p,
-          currentStock,
-          recentSales: pSales,
-          areaType: area,
-          planningDays: 7,
-          safetyStockDays: 2,
-        })
-      })
-      .filter((s) => s.suggestedOrder > 0)
-      .sort((a, b) => b.suggestedOrder - a.suggestedOrder)
-      .slice(0, 3)
-  }, [products, batches, sales, currentShop])
+  // Category Donut distribution (real inventory value or quantity by category)
+  const categoryChartData = useMemo(() => {
+    const map = new Map<string, number>()
+    if (backendInventorySample && backendInventorySample.length > 0) {
+      for (const item of backendInventorySample) {
+        if (item.available_quantity <= 0) continue
+        const estVal = item.available_quantity * (item.selling_price_bdt || item.purchase_cost_bdt || 1)
+        const key = item.category || 'other'
+        map.set(key, (map.get(key) || 0) + estVal)
+      }
+    } else {
+      for (const p of products) {
+        const qty = batches
+          .filter((b) => b.productId === p.id && !b.deleted)
+          .reduce((sum, b) => sum + (b.quantity ?? (b as any).currentQuantity ?? 0), 0)
+        if (qty <= 0) continue
+        const estVal = qty * (p.sellingPrice || p.costPrice || 1)
+        map.set(p.category || 'other', (map.get(p.category || 'other') || 0) + estVal)
+      }
+    }
 
-  // Key items for StockBar card (Live backend inventory first, Dexie real products when offline — never fabricated staples)
+    return Array.from(map.entries())
+      .map(([key, value], idx) => ({
+        key,
+        name: t.categories[key as keyof typeof t.categories] || key,
+        value: Math.round(value),
+        color: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
+      }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6)
+  }, [backendInventorySample, products, batches, t])
+
+  // Key items for StockBar card
   const stapleStock = useMemo(() => {
     if (backendInventorySample && backendInventorySample.length > 0) {
       return backendInventorySample.slice(0, 4).map((item) => ({
@@ -449,8 +450,6 @@ export default function Dashboard() {
         unit: item.unit,
       }))
     }
-
-    if (products.length === 0) return []
     return products.slice(0, 4).map((p) => {
       const current = batches
         .filter((b) => b.productId === p.id && !b.deleted)
@@ -466,7 +465,6 @@ export default function Dashboard() {
     })
   }, [backendInventorySample, products, batches, lang])
 
-  // Today's 3 Key Tasks
   const completedTasksCount = useMemo(() => {
     let count = 0
     if (displayedExpiringBatches === 0) count++
@@ -475,7 +473,6 @@ export default function Dashboard() {
     return count
   }, [displayedExpiringBatches, displayedLowStockCount, totalCreditUnpaid])
 
-  // Web Speech API Voice Readout for daily tasks
   const handleListenTasks = () => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
@@ -488,690 +485,695 @@ export default function Dashboard() {
   }
 
   const hasSpeechSupport = typeof window !== 'undefined' && 'speechSynthesis' in window
+  const upcomingFestival = useMemo(() => getUpcomingFestivals(90)[0] || null, [])
+  const pendingOutboxCount = outboxEntries.filter((e) => e.status === 'PENDING' || !e.status).length
 
-  // Next festival preview
-  const upcomingFestival = useMemo(() => {
-    const festivals = getUpcomingFestivals(90)
-    return festivals[0] || null
-  }, [])
-
-  // Period Tabs items
-  const periodTabs: TabItem[] = [
-    { id: 'today', label: lang === 'bn' ? 'আজ' : 'Today' },
-    { id: 'week', label: lang === 'bn' ? 'এই সপ্তাহ' : 'This Week' },
-    { id: 'month', label: lang === 'bn' ? 'এই মাস' : 'This Month' },
-  ]
-
-  // Last 7 days sales for chart (Backend salesTrend first, Dexie fallback only when offline)
-  const salesChartData = useMemo(() => {
-    if (backendTrend && backendTrend.trend && backendTrend.trend.length > 0) {
-      return backendTrend.trend.map((pt) => {
-        let label = pt.date
-        try {
-          label = format(new Date(pt.date), 'dd MMM')
-        } catch {
-          label = pt.date
-        }
-        return { date: label, total: Math.round(pt.revenue_bdt) }
-      })
-    }
-
-    return Array.from({ length: 7 }, (_, i) => {
-      const d = subDays(new Date(), 6 - i)
-      const dayStr = format(d, 'yyyy-MM-dd')
-      const label = format(d, 'dd MMM')
-      const total = sales
-        .filter((s) => s.soldAt.startsWith(dayStr))
-        .reduce((sum, s) => sum + (s.totalPrice || s.quantity * (s.unitPrice || 0)), 0)
-      return { date: label, total }
-    })
-  }, [backendTrend, sales])
+  if (summaryLoading && !backendSummary && products.length === 0) {
+    return <DashboardSkeleton />
+  }
 
   return (
-    <div className="space-y-6">
-      {/* 1. Header Greeting & Dynamic TimeScene */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 card p-4 sm:p-6 bg-card border-border shadow-card">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-extrabold text-text">
-              {greeting}, {lang === 'bn' ? (currentShop?.name || 'আপনার দোকান') : (currentShop?.nameEn || currentShop?.name || 'Your Shop')}!
-            </h1>
+    <div className="max-w-7xl mx-auto space-y-6">
+      {/* 1. Editorial Hero Header */}
+      <section className="rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-hk-muted">
+            <span className="px-2.5 py-0.5 rounded-full bg-hk-primary/15 border border-hk-primary/30 font-semibold text-hk-text">
+              {lang === 'bn'
+                ? currentShop?.name || 'হালখাতা দোকান'
+                : currentShop?.nameEn || currentShop?.name || 'Haalkhata Shop'}
+            </span>
             <DemoBadge
               source={dataSource}
               outletId={outletId}
               error={summaryError}
               onRetry={fetchDashboardSummary}
             />
-            {outboxEntries.filter((e) => e.status === 'PENDING' || !e.status).length > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-400/50">
-                ⏳ {toBengaliDigits(outboxEntries.filter((e) => e.status === 'PENDING' || !e.status).length)}টি পেন্ডিং সিঙ্ক
+            {pendingOutboxCount > 0 && (
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-400/50">
+                ⏳ {toBengaliDigits(pendingOutboxCount)}টি পেন্ডিং সিঙ্ক
               </span>
             )}
           </div>
-          <p className="text-xs sm:text-sm text-text-secondary mt-1 flex items-center gap-2 flex-wrap">
+
+          <h1 className="text-2xl sm:text-[28px] font-bold text-hk-text leading-tight">
+            {greeting}, {user?.fullName || (lang === 'bn' ? 'দোকানদার' : 'Shop Owner')}
+          </h1>
+
+          <p className="text-xs sm:text-sm text-hk-muted flex items-center gap-2 flex-wrap">
             <span>{todayFormatted}</span>
-            <span>•</span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-accent/15 text-text font-bold text-xs border border-accent/30">
-              <Clock className="w-3.5 h-3.5 text-accent" />
-              <span>{liveClock}</span>
-            </span>
-            <span>•</span>
-            <span className="font-bold text-accent">
-              {currentShop?.areaType
-                ? t.areaTypes[currentShop.areaType as keyof typeof t.areaTypes] || currentShop.areaType
-                : ''}
-            </span>
-            {backendSummary?.outlet_name && (
-              <span className="text-xs text-text-secondary">
-                • {backendSummary.outlet_name}
-              </span>
+            {(currentShop?.location || backendSummary?.outlet_name) && (
+              <>
+                <span>•</span>
+                <span>{currentShop?.location || backendSummary?.outlet_name}</span>
+              </>
             )}
           </p>
         </div>
 
-        {/* Dynamic SVG Time of Day Scene */}
-        <div className="flex items-center gap-3">
-          <TimeScene />
-        </div>
-      </div>
+        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
+          {shops.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-full bg-hk-surface2 border border-hk-border">
+              {shops.map((s) => {
+                const active = s.id === currentShop?.id
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setCurrentShop(s)}
+                    className={`min-h-[38px] px-3.5 rounded-full text-xs font-semibold transition-all ${
+                      active
+                        ? 'bg-hk-primary text-hk-primaryText shadow-hk-sm'
+                        : 'text-hk-muted hover:text-hk-text'
+                    }`}
+                  >
+                    {lang === 'bn' ? s.name : s.nameEn || s.name}
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
-      {/* Backend Live Unit-Isolated Inventory Bar (Only rendered when backend data is present) */}
-      {backendSummary && backendSummary.available_inventory_by_unit && Object.keys(backendSummary.available_inventory_by_unit).length > 0 && (
-        <div className="card p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl flex items-center justify-between flex-wrap gap-2 text-xs">
-          <div className="flex items-center gap-2 font-bold text-brand-brown dark:text-brand-cream">
-            <Layers className="w-4 h-4 text-brand-orange" />
-            <span>উপলব্ধ স্টক (পরিমাপ একক অনুসারে পৃথকীকৃত):</span>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap text-brand-brown/80 dark:text-brand-cream/80">
-            {Object.entries(backendSummary.available_inventory_by_unit).map(([unit, qty]) => (
-              <span key={unit} className="px-2 py-0.5 rounded-lg bg-card text-text font-semibold border border-border">
-                {unit}: {toBengaliDigits(qty)}
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={() => setQuickSaleOpen(true)}
+            icon={<ShoppingCart className="w-5 h-5" />}
+            className="min-h-[52px] px-6 text-base font-bold shadow-hk-md"
+          >
+            {lang === 'bn' ? 'বিক্রি ও পিওএস' : 'Open POS / Sale'}
+          </Button>
+
+          <Button
+            variant="glass"
+            size="lg"
+            onClick={() => setVoiceModalOpen(true)}
+            icon={<Mic className="w-4 h-4 text-hk-primary" />}
+            className="min-h-[52px] px-5 text-sm font-bold"
+          >
+            {lang === 'bn' ? 'ভয়েস খাতা' : 'Voice Ledger'}
+          </Button>
+
+          <Button
+            variant="glass"
+            size="lg"
+            onClick={() => navigate('/assistant')}
+            icon={
+              <span className="w-7 h-7 rounded-full bg-[#39865A] dark:bg-[#6AD091] text-[#FFFDF8] dark:text-[#1B1B1B] inline-flex items-center justify-center shrink-0">
+                <Bot className="w-4 h-4" />
               </span>
-            ))}
-          </div>
+            }
+            className="min-h-[52px] px-5 text-sm font-bold border-2 border-[#39865A]/40 dark:border-[#6AD091]/40 bg-[#F3F8F5] dark:bg-[#1E2B24]"
+          >
+            {lang === 'bn' ? 'এআই সহকারী' : 'AI Copilot'}
+          </Button>
         </div>
-      )}
+      </section>
 
-      {/* 2. SpringTabs: আজ / সপ্তাহ / মাস */}
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <SpringTabs
-          tabs={periodTabs}
-          activeTab={periodTab}
-          onChange={(id) => setPeriodTab(id as any)}
-        />
-
-        <div className="text-xs font-semibold text-brand-brown/70 dark:text-brand-cream/70">
-          হালনাগাদ: {toBengaliDigits(transactionCount)} টি বিক্রয় লেনদেন
-        </div>
-      </div>
-
-      {/* 3. Dark Gradient Hero Card (#4A2E0F → #2E1B07) with AnimatedNumber + Sparkline */}
-      <div className="hero-gradient p-5 sm:p-7 rounded-3xl shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative overflow-hidden">
-        {/* Glow ambient background circle */}
-        <div className="absolute -top-12 -right-12 w-48 h-48 rounded-full bg-brand-yellow/15 blur-2xl pointer-events-none" />
-
-        <div className="space-y-2 z-10">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 text-brand-yellow text-xs font-bold uppercase tracking-wider border border-amber-400/30">
-              {periodTab === 'today' ? 'আজকের বিক্রয়' : periodTab === 'week' ? 'এই সপ্তাহের বিক্রয়' : 'এই মাসের বিক্রয়'}
-            </span>
-          </div>
-
-          <div className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-[#FBF4E4]">
-            <AnimatedNumber value={salesTotal} isCurrency />
-          </div>
-
-          <p className="text-xs text-amber-200/80">
-            নগদ আয় • মোট {toBengaliDigits(transactionCount)} টি পণ্যের সফল ডেলিভারি
-          </p>
-        </div>
-
-        {/* Sparkline curve */}
-        <div className="z-10 flex flex-col items-end">
-          <span className="text-[11px] font-semibold text-amber-300/80 mb-1">
-            গত ৭ দিনের বিক্রয় প্রবাহ
-          </span>
-          <Sparkline
-            data={sparklineData}
-            width={200}
-            height={52}
-            strokeColor="#F4A900"
-          />
-        </div>
-      </div>
-
-      {/* 3b. AI Voice Bookkeeping Banner (Section 4.1) */}
-      <div className="card p-4 sm:p-5 bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/5 border-2 border-brand-yellow/50 rounded-3xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
-        <div className="flex items-center gap-3.5">
-          <div className="relative">
-            <button
-              onClick={() => setVoiceModalOpen(true)}
-              className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-md hover:scale-105 active:scale-95 transition-all group cursor-pointer"
-              title={lang === 'bn' ? 'ভয়েস খাতা চালু করুন' : 'Launch Voice Bookkeeping'}
-            >
-              <Mic className="w-6 h-6 animate-pulse" />
-            </button>
-            <span className="absolute -top-1 -right-1 flex h-3 w-3">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-brand-orange"></span>
-            </span>
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm sm:text-base font-extrabold text-brand-brown dark:text-brand-cream">
-                {lang === 'bn' ? '🎙️ এআই ভয়েস খাতা (বাংলা ও ইংরেজি কথা বলে হিসাব)' : '🎙️ AI Voice Bookkeeping (Bangla & English)'}
-              </h2>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-brand-orange border border-amber-400/30">
-                ফিচার ৪.১
-              </span>
+      {/* 2. High-Contrast Summary Banner for Total Revenue & Estimated Gross Profit */}
+      <section className="rounded-hk-xl bg-[#382719] text-[#FAF7EF] dark:bg-[#262626] dark:text-[#F5F2EB] border border-[#D9AD35]/40 dark:border-[#E6B84C]/40 p-5 sm:p-6 shadow-hk-md">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-5 items-center">
+          <div className="lg:col-span-5 flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#D9AD35]/20 border border-[#D9AD35]/40 dark:bg-[#E6B84C]/18 dark:border-[#E6B84C]/40 inline-flex items-center justify-center shrink-0">
+              <TrendingUp className="w-6 h-6 text-[#DDB33D] dark:text-[#E6B84C]" />
             </div>
-            <p className="text-xs text-brand-brown/70 dark:text-brand-cream/70 mt-0.5">
-              {lang === 'bn'
-                ? 'মুখে বলুন: "আজকে ১৫ হাজার টাকার বিক্রি হয়েছে। ৫ হাজার ক্যাশ, ১০ হাজার বাকি" — এআই নিজে লেনদেন বিশ্লেষণ করে ডিজিটাল খাতায় এন্ট্রি করবে।'
-                : 'Say: "Today 15 thousand sold. 5 thousand cash, 10 thousand credit" — AI automatically parses and records into ledger.'}
-            </p>
-          </div>
-        </div>
-
-        <button
-          onClick={() => setVoiceModalOpen(true)}
-          className="w-full sm:w-auto py-2.5 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all shrink-0 cursor-pointer"
-        >
-          <Mic className="w-4 h-4" />
-          <span>{lang === 'bn' ? 'হিসাব বলুন' : 'Speak Entry'}</span>
-        </button>
-      </div>
-
-      {/* 4. 5 Primary Action Buttons */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-        {/* ভয়েস খাতা */}
-        <button
-          onClick={() => setVoiceModalOpen(true)}
-          className="card p-3.5 sm:p-4 flex items-center gap-3 hover:border-brand-orange transition-all group text-left cursor-pointer"
-        >
-          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-600 flex items-center justify-center shrink-0 group-hover:scale-110 transition-transform">
-            <Mic className="w-6 h-6" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm sm:text-base font-bold text-brand-brown dark:text-brand-cream group-hover:text-brand-orange transition-colors leading-tight">
-              ভয়েস খাতা
-            </div>
-            <div className="text-[11px] text-brand-brown/65 dark:text-brand-cream/65 mt-0.5">
-              কথা বলে হিসাব এন্ট্রি
-            </div>
-          </div>
-        </button>
-
-        {/* বিক্রি লিখুন */}
-        <button
-          onClick={() => setQuickSaleOpen(true)}
-          className="card p-3.5 sm:p-4 flex items-center gap-3 hover:border-[#F4A900] transition-all group text-left cursor-pointer"
-        >
-          <SoftIcon icon={ShoppingBag} tone="yellow" size={56} delayIndex={0} />
-          <div className="min-w-0">
-            <div className="text-sm sm:text-base font-bold text-brand-brown dark:text-brand-cream group-hover:text-[#F4A900] transition-colors leading-tight">
-              বিক্রি লিখুন
-            </div>
-            <div className="text-[11px] text-brand-brown/65 dark:text-brand-cream/65 mt-0.5">
-              দ্রুত বিক্রি ও রসিদ
-            </div>
-          </div>
-        </button>
-
-        {/* মাল ও ডিস্ট্রিবিউটর */}
-        <Link
-          to="/purchase"
-          className="card p-3.5 sm:p-4 flex items-center gap-3 hover:border-[#2563EB] transition-all group text-left"
-        >
-          <SoftIcon icon={ShoppingCart} tone="blue" size={56} delayIndex={1} />
-          <div className="min-w-0">
-            <div className="text-sm sm:text-base font-bold text-brand-brown dark:text-brand-cream group-hover:text-[#2563EB] transition-colors leading-tight">
-              মাল ও ডিস্ট্রিবিউটর
-            </div>
-            <div className="text-[11px] text-brand-brown/65 dark:text-brand-cream/65 mt-0.5">
-              চাহিদা পূর্বাভাস ও পাইকারি
-            </div>
-          </div>
-        </Link>
-
-        {/* বাকি খাতা ও এসএমএস */}
-        <Link
-          to="/credit"
-          className="card p-3.5 sm:p-4 flex items-center gap-3 hover:border-[#16A34A] transition-all group text-left"
-        >
-          <SoftIcon icon={CreditCard} tone="green" size={56} delayIndex={2} />
-          <div className="min-w-0">
-            <div className="text-sm sm:text-base font-bold text-brand-brown dark:text-brand-cream group-hover:text-[#16A34A] transition-colors leading-tight">
-              বাকি খাতা ও এসএমএস
-            </div>
-            <div className="text-[11px] text-brand-brown/65 dark:text-brand-cream/65 mt-0.5">
-              ডিজিটাল খাতা ও তাগাদা
-            </div>
-          </div>
-        </Link>
-
-        {/* দোকান নেটওয়ার্ক */}
-        <Link
-          to="/network"
-          className="card p-3.5 sm:p-4 flex items-center gap-3 hover:border-amber-600 transition-all group text-left"
-        >
-          <SoftIcon icon={Store} tone="purple" size={56} delayIndex={3} />
-          <div className="min-w-0">
-            <div className="text-sm sm:text-base font-bold text-brand-brown dark:text-brand-cream group-hover:text-amber-600 transition-colors leading-tight">
-              দোকান নেটওয়ার্ক
-            </div>
-            <div className="text-[11px] text-brand-brown/65 dark:text-brand-cream/65 mt-0.5">
-              অতিরিক্ত স্টক ও জরুরি ধার
-            </div>
-          </div>
-        </Link>
-      </div>
-
-      {/* 5. Section 4.11 Business Performance Dashboard - 6 Centralized KPIs */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
-        {/* মোট বিক্রি */}
-        <Card className="p-4 flex flex-col justify-between border-l-4 border-l-[#F4A900]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-              {periodTab === 'today' ? 'আজকের বিক্রি' : periodTab === 'week' ? 'সাপ্তাহিক বিক্রি' : 'মাসিক বিক্রি'}
-            </span>
-            <div className="p-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-brand-orange">
-              <ShoppingBag className="w-3.5 h-3.5" />
-            </div>
-          </div>
-          <div className="mt-2.5">
-            <span className="text-lg sm:text-xl font-black text-brand-brown dark:text-brand-cream">
-              <AnimatedNumber value={salesTotal} isCurrency />
-            </span>
-          </div>
-        </Card>
-
-        {/* নগদ আদায় (Cash Received) */}
-        <Card className="p-4 flex flex-col justify-between border-l-4 border-l-[#10B981]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-              নগদ জমা
-            </span>
-            <div className="p-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-[#10B981]">
-              <Wallet className="w-3.5 h-3.5" />
-            </div>
-          </div>
-          <div className="mt-2.5">
-            <span className="text-lg sm:text-xl font-black text-[#10B981] dark:text-emerald-400">
-              <AnimatedNumber value={displayedCashReceived} isCurrency />
-            </span>
-          </div>
-        </Card>
-
-        {/* দোকান খরচ (Expenses) */}
-        <Card className="p-4 flex flex-col justify-between border-l-4 border-l-[#F59E0B]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-              দোকান খরচ
-            </span>
-            <div className="p-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-600">
-              <TrendingDown className="w-3.5 h-3.5" />
-            </div>
-          </div>
-          <div className="mt-2.5">
-            <span className="text-lg sm:text-xl font-black text-amber-700 dark:text-amber-400">
-              <AnimatedNumber value={displayedExpenses} isCurrency />
-            </span>
-          </div>
-        </Card>
-
-        {/* আনুমানিক মোট লাভ (Estimated Gross Profit) */}
-        <Card className="p-4 flex flex-col justify-between border-l-4 border-l-[#8B5CF6]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-              আনুমানিক মুনাফা
-            </span>
-            <div className="p-1.5 rounded-lg bg-purple-100 dark:bg-purple-950/60 text-purple-600">
-              <TrendingUp className="w-3.5 h-3.5" />
-            </div>
-          </div>
-          <div className="mt-2.5">
-            <span className="text-lg sm:text-xl font-black text-purple-700 dark:text-purple-400">
-              <AnimatedNumber value={displayedGrossProfit} isCurrency />
-            </span>
-          </div>
-        </Card>
-
-        {/* মোট বাকি পাওনা (Customer Dues + Opening + Supplier Payables badge) */}
-        <Card className="p-4 flex flex-col justify-between border-l-4 border-l-[#EF4444]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-              মোট বাকি পাওনা
-            </span>
-            <div className="p-1.5 rounded-lg bg-red-100 dark:bg-red-950/60 text-red-600">
-              <CreditCard className="w-3.5 h-3.5" />
-            </div>
-          </div>
-          <div className="mt-2.5">
-            <span className="text-lg sm:text-xl font-black text-red-600 dark:text-rose-400">
-              <AnimatedNumber value={totalCreditUnpaid} isCurrency />
-            </span>
-            {totalSupplierUnpaid > 0 && (
-              <div className="text-[10px] text-brand-brown/65 dark:text-brand-cream/65 mt-0.5">
-                মহাজন দেনা: {formatBengaliCurrency(totalSupplierUnpaid)}
-              </div>
-            )}
-          </div>
-        </Card>
-
-        {/* মজুদ ও মেয়াদ সতর্কতা (Inventory & Expiry) */}
-        <Card className="p-4 flex flex-col justify-between border-l-4 border-l-[#2563EB]">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-              মজুদ ও মেয়াদ
-            </span>
-            <div className="p-1.5 rounded-lg bg-blue-100 dark:bg-blue-950/60 text-[#2563EB]">
-              <Clock className="w-3.5 h-3.5" />
-            </div>
-          </div>
-          <div className="mt-2.5">
-            <span className="text-sm sm:text-base font-black text-[#2563EB] dark:text-blue-400 leading-tight block">
-              {toBengaliDigits(displayedExpiringBatches)}টি ঝুঁকি • {toBengaliDigits(displayedLowStockCount)}টি কম
-            </span>
-          </div>
-        </Card>
-      </div>
-
-      {/* 6. "আজকের ৩টি কাজ" with ProgressRing & Speech Listen Button */}
-      <Card className="p-5 space-y-4">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-3">
-            <ProgressRing completed={completedTasksCount} total={3} />
             <div>
-              <h3 className="font-extrabold text-base text-brand-brown dark:text-brand-cream">
-                আজকের ৩টি গুরুত্বপূর্ণ কাজ
-              </h3>
-              <p className="text-xs text-brand-brown/70 dark:text-brand-cream/70">
-                মুদি দোকানের দৈনিক ক্ষতি রোধ ও আয় বাড়ানোর রুটিন
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#D6C7B3] dark:text-[#B3ACA1]">
+                {backendSummary
+                  ? lang === 'bn'
+                    ? `মোট আয় (${toBengaliDigits(backendSummary.reporting_period.days)} দিন)`
+                    : `Total Revenue (${backendSummary.reporting_period.days}d)`
+                  : lang === 'bn'
+                  ? 'মোট আয়'
+                  : 'Total Revenue'}
+              </p>
+              <p className="text-2xl sm:text-3xl font-bold text-[#FFFDF8] dark:text-[#F5F2EB] mt-0.5">
+                <CountUp value={periodRevenueHeadline} formatter={formatMoney} />
               </p>
             </div>
           </div>
 
-          {/* Web Speech API Listen Button (Hidden if not supported) */}
-          {hasSpeechSupport && (
-            <button
-              onClick={handleListenTasks}
-              className="py-2 px-3.5 rounded-xl bg-amber-100 hover:bg-brand-yellow text-brand-brown text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
-              title="কাজে নির্দেশনা বাংলায় শুনুন"
-            >
-              <Volume2 className="w-4 h-4 text-brand-orange" />
-              <span>▶ শুনুন</span>
-            </button>
-          )}
+          <div className="hidden lg:block lg:col-span-1 h-12 w-px bg-[#FAF7EF]/15 mx-auto" />
+
+          <div className="lg:col-span-4 flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#65B984]/20 border border-[#65B984]/40 dark:bg-[#6AD091]/18 dark:border-[#6AD091]/40 inline-flex items-center justify-center shrink-0">
+              <Wallet className="w-6 h-6 text-[#65B984] dark:text-[#6AD091]" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#D6C7B3] dark:text-[#B3ACA1]">
+                {lang === 'bn' ? 'আনুমানিক নিট মুনাফা' : 'Est. Gross Profit'}
+              </p>
+              <p className="text-2xl sm:text-3xl font-bold text-[#7CE0A1] dark:text-[#6AD091] mt-0.5">
+                <CountUp value={periodGrossProfitHeadline} formatter={formatMoney} />
+              </p>
+            </div>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-2 flex lg:justify-end">
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#FAF7EF]/10 border border-[#FAF7EF]/15 text-xs font-semibold text-[#FAF7EF]">
+              <span className="w-2 h-2 rounded-full bg-[#65B984]" />
+              {periodRevenueHeadline > 0
+                ? `${lang === 'bn' ? toBengaliDigits(revenueMarginPct) : revenueMarginPct}% ${
+                    lang === 'bn' ? 'মার্জিন' : 'margin'
+                  }`
+                : lang === 'bn'
+                ? 'সক্রিয় হিসাব'
+                : 'Active Ledger'}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Period Filter Pills + Ledger Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex p-1 rounded-full bg-hk-surface border border-hk-border shadow-hk-sm">
+          {(
+            [
+              { id: 'today', label: lang === 'bn' ? 'আজ' : 'Today' },
+              { id: 'week', label: lang === 'bn' ? 'এই সপ্তাহ' : 'This Week' },
+              { id: 'month', label: lang === 'bn' ? 'এই মাস' : 'This Month' },
+            ] as const
+          ).map((tab) => {
+            const active = periodTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setPeriodTab(tab.id)}
+                className={`min-h-[38px] px-4 rounded-full text-xs font-bold transition-colors ${
+                  active
+                    ? 'bg-hk-primary text-hk-primaryText shadow-hk-sm'
+                    : 'text-hk-muted hover:text-hk-text'
+                }`}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
         </div>
 
-        {/* 3 Action Rows with Color + Icon + Label */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
-          {/* Task 1 */}
+        <div className="flex flex-wrap items-center gap-2 text-xs text-hk-muted">
+          <span className="px-3 py-1.5 rounded-full bg-hk-surface border border-hk-border font-semibold text-hk-text">
+            {lang === 'bn'
+              ? `লেনদেন: ${toBengaliDigits(transactionCount)} টি`
+              : `Transactions: ${transactionCount}`}
+          </span>
+          <span className="px-3 py-1.5 rounded-full bg-hk-surface border border-hk-border font-semibold text-hk-text">
+            {lang === 'bn' ? 'নগদ জমা:' : 'Cash:'}{' '}
+            <strong className="text-hk-success">{formatMoney(displayedCashReceived)}</strong>
+          </span>
+          <span className="px-3 py-1.5 rounded-full bg-hk-surface border border-hk-border font-semibold text-hk-text">
+            {lang === 'bn' ? 'খরচ:' : 'Expenses:'}{' '}
+            <strong className="text-hk-warning">{formatMoney(displayedExpenses)}</strong>
+          </span>
+        </div>
+      </div>
+
+      {/* 4. Editorial KPI Bento Row */}
+      <section className="grid grid-cols-1 md:grid-cols-12 gap-4">
+        <div className="md:col-span-5 rounded-hk-xl bg-[#FFF8E8] dark:bg-[#2A261E] border border-hk-primary/50 p-6 shadow-hk-md flex flex-col justify-between gap-4">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-bold text-hk-text">
+              {periodTab === 'today'
+                ? lang === 'bn'
+                  ? 'আজকের বিক্রি'
+                  : "Today's Sales"
+                : periodTab === 'week'
+                ? lang === 'bn'
+                  ? 'সাপ্তাহিক বিক্রি'
+                  : 'Weekly Sales'
+                : lang === 'bn'
+                ? 'মাসিক বিক্রি'
+                : 'Monthly Sales'}
+            </span>
+            <span className="w-11 h-11 rounded-2xl bg-hk-primary/20 border border-hk-primary/40 inline-flex items-center justify-center text-hk-primary">
+              <TrendingUp className="w-5 h-5" />
+            </span>
+          </div>
+          <div>
+            <p className="text-3xl sm:text-4xl font-bold text-hk-text tracking-tight">
+              <CountUp value={salesTotal} formatter={formatMoney} />
+            </p>
+            <p className="mt-2 text-xs font-medium text-hk-muted">
+              {lang === 'bn'
+                ? `নগদ প্রাপ্তি ${formatMoney(displayedCashReceived)} • লাভ ${formatMoney(displayedGrossProfit)}`
+                : `Cash ${formatMoney(displayedCashReceived)} • Est. Profit ${formatMoney(displayedGrossProfit)}`}
+            </p>
+          </div>
+        </div>
+
+        <div className="md:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Link
+            to="/credit"
+            className="text-left rounded-hk-xl bg-[#F2F7F4] dark:bg-[#1E2B23] border border-hk-success/35 hover:border-hk-success p-5 shadow-hk-sm flex flex-col justify-between transition-colors"
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs font-bold text-hk-text">
+                {lang === 'bn' ? 'মোট বাকি পাওনা' : 'Customer Credit'}
+              </span>
+              <span className="w-9 h-9 rounded-xl bg-hk-success/15 inline-flex items-center justify-center text-hk-success">
+                <CreditCard className="w-4 h-4" />
+              </span>
+            </div>
+            <p className="text-xl font-bold text-hk-text mt-3">
+              <CountUp value={totalCreditUnpaid} formatter={formatMoney} />
+            </p>
+            <span className="text-xs font-medium text-hk-success mt-2 inline-flex items-center gap-1">
+              <span>
+                {totalSupplierUnpaid > 0
+                  ? `${lang === 'bn' ? 'দেনা' : 'Supplier'}: ${formatMoney(totalSupplierUnpaid)}`
+                  : lang === 'bn'
+                  ? 'বাকির খাতা'
+                  : 'Open Ledger'}
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
+          </Link>
+
+          <Link
+            to="/inventory"
+            className="text-left rounded-hk-xl bg-[#FCF5E6] dark:bg-[#2B251C] border border-hk-warning/45 hover:border-hk-warning p-5 shadow-hk-sm flex flex-col justify-between transition-colors"
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs font-bold text-hk-text">
+                {t.dashboard.lowStock}
+              </span>
+              <span className="w-9 h-9 rounded-xl bg-hk-warning/15 inline-flex items-center justify-center text-hk-warning">
+                <AlertTriangle className="w-4 h-4" />
+              </span>
+            </div>
+            <p className="text-2xl font-bold text-hk-warning mt-3">
+              {formatNum(displayedLowStockCount)}
+            </p>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-hk-text mt-2">
+              <span>
+                {formatNum(totalProductsCount)} {lang === 'bn' ? 'টি পণ্য' : 'SKUs'}
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
+          </Link>
+
           <Link
             to="/expiry"
-            className="p-3.5 rounded-2xl bg-red-50/70 border border-red-200/80 hover:border-red-400 transition-all flex items-start gap-3 group"
+            className="text-left rounded-hk-xl bg-[#FDF1F0] dark:bg-[#2E2020] border border-hk-danger/40 hover:border-hk-danger p-5 shadow-hk-sm flex flex-col justify-between transition-colors"
           >
-            <div className="w-9 h-9 rounded-xl bg-red-500 text-white flex items-center justify-center font-bold shrink-0 shadow-sm">
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs font-bold text-hk-text">
+                {t.dashboard.expiringSoon}
+              </span>
+              <span className="w-9 h-9 rounded-xl bg-hk-danger/15 inline-flex items-center justify-center text-hk-danger">
+                <CalendarClock className="w-4 h-4" />
+              </span>
+            </div>
+            <p className="text-2xl font-bold text-hk-danger mt-3">
+              {formatNum(displayedExpiringBatches)}
+            </p>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-hk-text mt-2">
+              <span>{lang === 'bn' ? 'মেয়াদ পরীক্ষা' : 'Check Expiry'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
+          </Link>
+        </div>
+      </section>
+
+      {/* 5. Main Analytics Charts Row (7-day Sales Area + Category Value Donut) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-7 rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-bold text-hk-text">
+              {lang === 'bn' ? 'সাপ্তাহিক ৭ দিনের বিক্রয় প্রবাহ' : 'Weekly Sales Trend'}
+            </h2>
+            <Link to="/reports" className="text-xs font-bold text-hk-primary hover:underline">
+              {lang === 'bn' ? 'সব রিপোর্ট →' : 'Full Reports →'}
+            </Link>
+          </div>
+          <div className="w-full h-72">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={salesChartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="hkDashSales" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#D9AD35" stopOpacity={0.55} />
+                    <stop offset="95%" stopColor="#D9AD35" stopOpacity={0.05} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                <XAxis dataKey="date" stroke="var(--text-secondary)" fontSize={12} />
+                <YAxis stroke="var(--text-secondary)" fontSize={11} />
+                <Tooltip
+                  formatter={(v: number) => [formatMoney(v), lang === 'bn' ? 'বিক্রয়' : 'Sales']}
+                  itemStyle={{ color: 'var(--text-primary)' }}
+                  labelStyle={{ color: 'var(--text-primary)', fontWeight: 'bold' }}
+                  contentStyle={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                    borderRadius: '14px',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="total"
+                  name={lang === 'bn' ? 'বিক্রয়' : 'Sales'}
+                  stroke="#D9AD35"
+                  strokeWidth={2.5}
+                  fill="url(#hkDashSales)"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm flex flex-col">
+          <h2 className="text-lg font-bold text-hk-text mb-3">
+            {lang === 'bn' ? 'ক্যাটাগরি অনুযায়ী মজুদ মূল্য' : 'Inventory Value by Category'}
+          </h2>
+          {categoryChartData.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-sm text-hk-muted py-12">
+              <Package className="w-8 h-8 mb-2 opacity-50" />
+              <span>{t.common.noData}</span>
+            </div>
+          ) : (
+            <>
+              <div className="w-full h-52">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={categoryChartData}
+                      dataKey="value"
+                      nameKey="name"
+                      innerRadius={52}
+                      outerRadius={82}
+                      paddingAngle={3}
+                    >
+                      {categoryChartData.map((entry) => (
+                        <Cell key={entry.key} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      formatter={(val: number) => formatMoney(val)}
+                      itemStyle={{ color: 'var(--text-primary)' }}
+                      contentStyle={{
+                        backgroundColor: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                        borderRadius: '14px',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="grid grid-cols-2 gap-2 mt-2">
+                {categoryChartData.map((item) => (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-hk-surface2/60"
+                  >
+                    <span className="flex items-center gap-1.5 truncate text-hk-text">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="truncate">{item.name}</span>
+                    </span>
+                    <span className="font-semibold text-hk-muted shrink-0">
+                      {formatMoney(item.value)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* 6. Daily 3 Key Tasks + Quick Shortcut Row */}
+      <section className="rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm space-y-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-3">
+            <ProgressRing completed={completedTasksCount} total={3} />
+            <div>
+              <h2 className="font-bold text-base text-hk-text">
+                {lang === 'bn' ? 'আজকের ৩টি গুরুত্বপূর্ণ কাজ' : "Today's 3 Priority Actions"}
+              </h2>
+              <p className="text-xs text-hk-muted">
+                {lang === 'bn'
+                  ? 'দৈনিক ক্ষতি রোধ ও মুনাফা বাড়ানোর করণীয়'
+                  : 'Daily checks to prevent wastage and protect margin'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {hasSpeechSupport && (
+              <button
+                type="button"
+                onClick={handleListenTasks}
+                className="min-h-[40px] py-2 px-3.5 rounded-full bg-hk-primary text-hk-primaryText text-xs font-bold flex items-center gap-1.5 shadow-hk-sm hover:bg-hk-primaryHover transition-colors"
+              >
+                <Volume2 className="w-4 h-4" />
+                <span>▶ {lang === 'bn' ? 'শুনুন' : 'Listen'}</span>
+              </button>
+            )}
+            <Link
+              to="/purchase"
+              className="min-h-[40px] py-2 px-3.5 rounded-full bg-hk-surface2 border border-hk-border text-xs font-bold text-hk-text hover:border-hk-primary inline-flex items-center gap-1.5"
+            >
+              <ShoppingCart className="w-3.5 h-3.5 text-hk-primary" />
+              <span>{lang === 'bn' ? 'মাল ও ডিস্ট্রিবিউটর' : 'Purchase'}</span>
+            </Link>
+            <Link
+              to="/network"
+              className="min-h-[40px] py-2 px-3.5 rounded-full bg-hk-surface2 border border-hk-border text-xs font-bold text-hk-text hover:border-hk-primary inline-flex items-center gap-1.5"
+            >
+              <Store className="w-3.5 h-3.5 text-hk-primary" />
+              <span>{lang === 'bn' ? 'দোকান নেটওয়ার্ক' : 'Shop Network'}</span>
+            </Link>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <Link
+            to="/expiry"
+            className="p-3.5 rounded-hk-md bg-red-50/75 dark:bg-red-950/35 border border-red-200/80 dark:border-red-900/50 hover:border-red-400 transition-colors flex items-start gap-3"
+          >
+            <div className="w-9 h-9 rounded-xl bg-red-500 text-white flex items-center justify-center font-bold shrink-0">
               <Clock className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-red-800 group-hover:underline">
+              <div className="text-xs font-bold text-red-900 dark:text-red-200">
                 ১. মেয়াদি পণ্যে ছাড় দিন
               </div>
-              <div className="text-[11px] text-red-700/80 mt-0.5">
+              <div className="text-[11px] text-red-800/85 dark:text-red-300/85 mt-0.5">
                 {displayedExpiringBatches > 0
-                  ? `${toBengaliDigits(displayedExpiringBatches)} টি পণ্যে ছাড় দরকার`
+                  ? `${toBengaliDigits(displayedExpiringBatches)} টি পণ্যে ছাড় বা সরানো দরকার`
                   : 'সব পণ্যের মেয়াদ নিরাপদ আছে'}
               </div>
             </div>
           </Link>
 
-          {/* Task 2 */}
           <Link
             to="/purchase"
-            className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200/80 hover:border-blue-400 transition-all flex items-start gap-3 group"
+            className="p-3.5 rounded-hk-md bg-blue-50/75 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-900/50 hover:border-blue-400 transition-colors flex items-start gap-3"
           >
-            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shrink-0 shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shrink-0">
               <ShoppingCart className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-blue-900 group-hover:underline">
+              <div className="text-xs font-bold text-blue-950 dark:text-blue-200">
                 ২. কম মজুদের পণ্য তুলুন
               </div>
-              <div className="text-[11px] text-blue-700/80 mt-0.5">
+              <div className="text-[11px] text-blue-800/85 dark:text-blue-300/85 mt-0.5">
                 {displayedLowStockCount > 0
-                  ? `${toBengaliDigits(displayedLowStockCount)} টি পণ্যের স্টক ফুরিয়ে আসছে`
+                  ? `${toBengaliDigits(displayedLowStockCount)} টি পণ্যের স্টক কম`
                   : 'পর্যাপ্ত মজুদ আছে'}
               </div>
             </div>
           </Link>
 
-          {/* Task 3 */}
           <Link
             to="/credit"
-            className="p-3.5 rounded-2xl bg-green-50/70 border border-green-200/80 hover:border-green-400 transition-all flex items-start gap-3 group"
+            className="p-3.5 rounded-hk-md bg-emerald-50/75 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-900/50 hover:border-emerald-400 transition-colors flex items-start gap-3"
           >
-            <div className="w-9 h-9 rounded-xl bg-green-600 text-white flex items-center justify-center font-bold shrink-0 shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold shrink-0">
               <Tag className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-bold text-green-900 group-hover:underline">
+              <div className="text-xs font-bold text-emerald-950 dark:text-emerald-200">
                 ৩. বাকির খাতা চেক করুন
               </div>
-              <div className="text-[11px] text-green-700/80 mt-0.5">
-                মোট {formatBengaliCurrency(totalCreditUnpaid)} পাওনা বাকি
+              <div className="text-[11px] text-emerald-800/85 dark:text-emerald-300/85 mt-0.5">
+                মোট {formatMoney(totalCreditUnpaid)} পাওনা বাকি
               </div>
             </div>
           </Link>
         </div>
-      </Card>
 
-      {/* 7. উৎসব কার্ড (Festival Preview) */}
-      {upcomingFestival && (
-        <Card className="p-4 sm:p-5 border-l-4 border-l-amber-500 bg-amber-50/60 flex items-center justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-400/30 text-amber-800 flex items-center justify-center shrink-0">
-              <Calendar className="w-5 h-5 text-brand-orange" />
-            </div>
-            <div>
-              <div className="text-xs font-bold text-brand-orange uppercase">
-                আসন্ন উৎসবের বাড়তি চাহিদা
+        {upcomingFestival && (
+          <div className="p-4 rounded-hk-lg border border-hk-primary/35 bg-hk-primary/10 flex items-center justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-hk-primary/20 text-hk-primary flex items-center justify-center shrink-0">
+                <Calendar className="w-5 h-5" />
               </div>
-              <div className="text-sm sm:text-base font-extrabold text-brand-brown">
-                {lang === 'bn' ? (upcomingFestival.nameBn || upcomingFestival.name) : upcomingFestival.name}
-                <span className="ml-2 text-xs font-normal text-brand-brown/70">
-                  (আর {toBengaliDigits(upcomingFestival.daysUntil)} দিন বাকি)
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <Link
-            to="/festivals"
-            className="py-2 px-4 rounded-xl text-xs font-bold bg-brand-yellow hover:brightness-105 text-brand-brown shadow-sm transition-all"
-          >
-            উৎসব পরিকল্পনা দেখুন →
-          </Link>
-        </Card>
-      )}
-
-      {/* 8 & 9. Row: সাপ্তাহিক ৭-দিনের বিক্রয় গ্রাফ + চাল/ডাল/তেলের StockBar কার্ড */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Weekly Sales Chart */}
-        <Card className="p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <h4 className="text-sm font-extrabold text-brand-brown flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-brand-orange" />
-                <span>সাপ্তাহিক ৭ দিনের বিক্রয় (৳)</span>
-              </h4>
-              <span className="text-xs text-brand-brown/60">দৈনিক মোট আয়</span>
-            </div>
-
-            <div className="h-44 w-full pt-2">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={salesChartData} margin={{ top: 5, right: 5, left: -20, bottom: 0 }}>
-                  <XAxis dataKey="date" tick={{ fontSize: 11 }} stroke="#A0785A" />
-                  <YAxis tick={{ fontSize: 10 }} stroke="#A0785A" />
-                  <Tooltip
-                    formatter={(val: number) => [formatBengaliCurrency(val), 'বিক্রয়']}
-                    contentStyle={{
-                      backgroundColor: '#FFFDF5',
-                      borderColor: '#F0D080',
-                      color: '#4A2E0F',
-                      borderRadius: '12px',
-                      fontSize: '12px',
-                      boxShadow: '0 4px 16px rgba(74, 46, 15, 0.15)',
-                    }}
-                  />
-                  <Bar dataKey="total" fill="#F4A900" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </Card>
-
-        {/* চাল/ডাল/তেলের StockBar কার্ড */}
-        <Card className="p-5 flex flex-col justify-between space-y-4">
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <h4 className="text-sm font-extrabold text-brand-brown flex items-center gap-2">
-                <Package className="w-4 h-4 text-brand-orange" />
-                <span>প্রধান পণ্যের বর্তমান মজুদ লেভেল</span>
-              </h4>
-              <Link to="/inventory" className="text-xs font-bold text-brand-orange hover:underline">
-                ইনভেন্টরি →
-              </Link>
-            </div>
-            <p className="text-xs text-brand-brown/60 mb-3">
-              চাল, ডাল ও তেলের স্টক লেভেল পর্যবেক্ষণ
-            </p>
-
-            <div className="space-y-4">
-              {stapleStock.length === 0 ? (
-                <div className="p-6 text-center rounded-xl bg-amber-50/40 dark:bg-black/20 border border-dashed border-amber-300/60 text-xs text-brand-brown/70 dark:text-brand-cream/70">
-                  এখনো কোনো পণ্য ইনভেন্টরিতে যুক্ত হয়নি। ইনভেন্টরি বা স্মার্ট স্টার্টার থেকে প্রথম পণ্য যোগ করুন।
+              <div>
+                <div className="text-[11px] font-bold text-hk-primary uppercase">
+                  {lang === 'bn' ? 'আসন্ন উৎসবের বাড়তি চাহিদা' : 'Upcoming Festival Demand'}
                 </div>
-              ) : (
-                stapleStock.map((item, idx) => (
-                  <div key={idx} className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-200/50">
-                    <div className="flex items-center gap-2.5 mb-1.5">
-                      <ProductIcon name={item.name} category={item.category} size={28} />
-                      <span className="text-xs font-bold text-brand-brown">{item.name}</span>
-                    </div>
-                    <StockBar
-                      current={item.current}
-                      max={item.max}
-                      threshold={(item as any).threshold || 15}
-                      unit={item.unit}
-                      showNumbers
-                    />
-                  </div>
-                ))
-              )}
+                <div className="text-sm font-bold text-hk-text">
+                  {lang === 'bn' ? upcomingFestival.nameBn || upcomingFestival.name : upcomingFestival.name}
+                  <span className="ml-2 text-xs font-normal text-hk-muted">
+                    ({toBengaliDigits(upcomingFestival.daysUntil)} দিন বাকি)
+                  </span>
+                </div>
+              </div>
             </div>
+            <Link
+              to="/festivals"
+              className="min-h-[40px] py-2 px-4 rounded-full text-xs font-bold bg-hk-primary hover:bg-hk-primaryHover text-hk-primaryText shadow-hk-sm inline-flex items-center"
+            >
+              {lang === 'bn' ? 'উৎসব পরিকল্পনা →' : 'Festival Plan →'}
+            </Link>
           </div>
-        </Card>
-      </div>
+        )}
+      </section>
 
-      {/* 10. Top-Selling Products & AI Reorder Recommendations Preview (Live SQLite Backend) */}
-      {(backendSummary?.top_selling_products?.length || (backendReorders && backendReorders.length > 0)) && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {backendSummary?.top_selling_products && backendSummary.top_selling_products.length > 0 && (
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-extrabold text-brand-brown dark:text-brand-cream flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-emerald-600" />
-                  <span>{lang === 'bn' ? 'সর্বোচ্চ বিক্রিত পণ্য (লাইভ লেজার)' : 'Top-Selling Products (Live Ledger)'}</span>
-                </h4>
-                <span className="text-xs text-brand-brown/60 dark:text-brand-cream/60">
-                  {toBengaliDigits(backendSummary.reporting_period.days)} দিন
-                </span>
-              </div>
-              <div className="divide-y divide-amber-200/40 dark:divide-amber-900/40">
-                {backendSummary.top_selling_products.slice(0, 5).map((tp) => (
-                  <div key={tp.product_id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-bold text-brand-brown dark:text-brand-cream truncate">
-                        {lang === 'bn' ? (tp.product_name_bn || tp.product_name) : tp.product_name}
-                      </div>
-                      <div className="text-[11px] text-brand-brown/60 dark:text-brand-cream/60">
-                        বিক্রি পরিমাণ: {formatNum(tp.quantity_sold)} একক
-                      </div>
-                    </div>
-                    <div className="font-extrabold text-brand-orange shrink-0">
-                      {formatBengaliCurrency(tp.revenue_bdt)}
-                    </div>
+      {/* 7. Key Stock Levels + Live Top-Selling & ML Reorder Preview */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-5 rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-hk-text flex items-center gap-2">
+              <Package className="w-4 h-4 text-hk-primary" />
+              <span>{lang === 'bn' ? 'প্রধান পণ্যের মজুদ' : 'Key Stock Levels'}</span>
+            </h2>
+            <Link to="/inventory" className="text-xs font-bold text-hk-primary hover:underline">
+              {lang === 'bn' ? 'ইনভেন্টরি →' : 'Inventory →'}
+            </Link>
+          </div>
+          {stapleStock.length === 0 ? (
+            <p className="text-xs text-hk-muted py-6 text-center">{t.common.noData}</p>
+          ) : (
+            <div className="space-y-3">
+              {stapleStock.map((item, idx) => (
+                <div key={idx} className="p-3 rounded-hk-md bg-hk-surface2/60 border border-hk-border/80">
+                  <div className="flex items-center gap-2.5 mb-1.5">
+                    <ProductIcon name={item.name} category={item.category} size={26} />
+                    <span className="text-xs font-bold text-hk-text truncate">{item.name}</span>
                   </div>
-                ))}
-              </div>
-            </Card>
+                  <StockBar
+                    current={item.current}
+                    max={item.max}
+                    threshold={item.threshold || 15}
+                    unit={item.unit}
+                    showNumbers
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-7 rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-hk-text flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-hk-primary" />
+              <span>
+                {backendSummary?.top_selling_products?.length
+                  ? lang === 'bn'
+                    ? 'সর্বোচ্চ বিক্রিত পণ্য (লাইভ লেজার)'
+                    : 'Top-Selling Products (Live Ledger)'
+                  : lang === 'bn'
+                  ? 'এআই রিঅর্ডার পরামর্শ'
+                  : 'Reorder Insights'}
+              </span>
+            </h2>
+            <Link to="/purchase" className="text-xs font-bold text-hk-primary hover:underline">
+              {lang === 'bn' ? 'ক্রয় পরামর্শ →' : 'Reorder →'}
+            </Link>
+          </div>
+
+          {backendSummary?.top_selling_products && backendSummary.top_selling_products.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="text-xs text-hk-muted border-b border-hk-border">
+                  <tr>
+                    <th className="py-2 pr-4">{lang === 'bn' ? 'পণ্য' : 'Product'}</th>
+                    <th className="py-2 px-4 text-right">{lang === 'bn' ? 'পরিমাণ' : 'Sold Qty'}</th>
+                    <th className="py-2 pl-4 text-right">{lang === 'bn' ? 'আয়' : 'Revenue'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hk-border/60">
+                  {backendSummary.top_selling_products.slice(0, 5).map((tp) => (
+                    <tr key={tp.product_id}>
+                      <td className="py-2.5 pr-4 font-semibold text-hk-text">
+                        {lang === 'bn' ? tp.product_name_bn || tp.product_name : tp.product_name}
+                      </td>
+                      <td className="py-2.5 px-4 text-right text-xs text-hk-muted">
+                        {formatNum(tp.quantity_sold)}
+                      </td>
+                      <td className="py-2.5 pl-4 text-right font-bold text-hk-primary">
+                        {formatMoney(tp.revenue_bdt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-xs text-hk-muted py-6 text-center">{t.common.noData}</p>
           )}
 
-          {backendReorders && backendReorders.length > 0 && (
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-extrabold text-brand-brown dark:text-brand-cream flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-brand-orange" />
-                  <span>{lang === 'bn' ? 'চাহিদা পূর্বাভাস ও রিঅর্ডার পরামর্শ' : 'Demand Forecast & Reorder Alerts'}</span>
-                </h4>
-                <Link to="/purchase" className="text-xs font-bold text-brand-orange hover:underline">
-                  বিস্তারিত →
-                </Link>
-              </div>
-              <div className="space-y-2">
-                {backendReorders.filter((r) => r.needs_reorder).slice(0, 4).map((rec) => (
+          {backendReorders && backendReorders.some((r) => r.needs_reorder) && (
+            <div className="pt-3 border-t border-hk-border grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {backendReorders
+                .filter((r) => r.needs_reorder)
+                .slice(0, 2)
+                .map((rec) => (
                   <div
                     key={rec.product_id}
-                    className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-black/25 border border-amber-200/60 dark:border-amber-900/40 flex items-center justify-between gap-2 text-xs"
+                    className="p-3 rounded-hk-md bg-hk-surface2/60 border border-hk-border flex items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-bold text-brand-brown dark:text-brand-cream truncate">
-                          {lang === 'bn' ? (rec.product_name_bn || rec.product_name) : rec.product_name}
-                        </span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                            rec.forecast_method === 'ml_hgb'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-sky-100 text-sky-800'
-                          }`}
-                        >
-                          {rec.forecast_method === 'ml_hgb' ? 'ML' : 'Statistical'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-brand-brown/70 dark:text-brand-cream/70 mt-0.5 truncate">
-                        মজুদ: {formatNum(rec.current_stock)} {rec.unit} • ৭ দিনের চাহিদা: {formatNum(rec.forecast_7d)}
-                      </div>
+                      <p className="font-bold text-hk-text truncate">
+                        {lang === 'bn' ? rec.product_name_bn || rec.product_name : rec.product_name}
+                      </p>
+                      <p className="text-[11px] text-hk-muted">
+                        {lang === 'bn' ? 'মজুদ' : 'Stock'}: {formatNum(rec.current_stock)} {rec.unit}
+                      </p>
                     </div>
-                    <div className="px-2.5 py-1 rounded-lg bg-brand-yellow text-brand-brown font-extrabold shrink-0">
+                    <span className="px-2.5 py-1 rounded-full bg-hk-primary text-hk-primaryText font-bold shrink-0">
                       +{formatNum(rec.suggested_reorder_qty)}
-                    </div>
+                    </span>
                   </div>
                 ))}
-                {backendReorders.filter((r) => r.needs_reorder).length === 0 && (
-                  <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                    সব পণ্যের মজুদ পূর্বাভাসকৃত চাহিদার তুলনায় পর্যাপ্ত রয়েছে।
-                  </p>
-                )}
-              </div>
-            </Card>
+            </div>
           )}
         </div>
-      )}
+      </section>
+
+      {backendSummary?.available_inventory_by_unit &&
+        Object.keys(backendSummary.available_inventory_by_unit).length > 0 && (
+          <div className="rounded-hk-xl bg-hk-surface border border-hk-border px-5 py-3.5 shadow-hk-sm flex items-center justify-between flex-wrap gap-2 text-xs">
+            <span className="flex items-center gap-2 font-bold text-hk-text">
+              <Layers className="w-4 h-4 text-hk-primary" />
+              <span>{lang === 'bn' ? 'একক অনুযায়ী মজুদ:' : 'Stock by Unit:'}</span>
+            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              {Object.entries(backendSummary.available_inventory_by_unit).map(([unit, qty]) => (
+                <span
+                  key={unit}
+                  className="px-2.5 py-1 rounded-full bg-hk-surface2 border border-hk-border text-hk-text font-semibold"
+                >
+                  {unit}: {toBengaliDigits(qty)}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
       {/* Quick Cashier Sale Modal / Bottom Drawer */}
-      <QuickSaleModal
-        isOpen={quickSaleOpen}
-        onClose={() => setQuickSaleOpen(false)}
-      />
+      <QuickSaleModal isOpen={quickSaleOpen} onClose={() => setQuickSaleOpen(false)} />
 
-      {/* AI Voice Bookkeeping Modal (Section 4.1) */}
-      <VoiceBookkeepingModal
-        isOpen={voiceModalOpen}
-        onClose={() => setVoiceModalOpen(false)}
-      />
+      {/* AI Voice Bookkeeping Modal */}
+      <VoiceBookkeepingModal isOpen={voiceModalOpen} onClose={() => setVoiceModalOpen(false)} />
     </div>
   )
 }

@@ -1,14 +1,10 @@
-// Business reports and insights with Recharts charts
+// Business reports and insights: redesigned Editorial Reports UI backed by live backend + Dexie offline data
 import { useMemo, useState, useEffect, useCallback } from 'react'
 import {
-  BarChart2,
   TrendingUp,
   PieChart as PieIcon,
   AlertTriangle,
   Clock,
-  DollarSign,
-  TrendingDown,
-  Info,
 } from 'lucide-react'
 import {
   ResponsiveContainer,
@@ -16,24 +12,23 @@ import {
   Bar,
   LineChart,
   Line,
+  CartesianGrid,
   XAxis,
   YAxis,
   Tooltip,
   PieChart,
   Pie,
   Cell,
-  Legend,
 } from 'recharts'
 import { format, subDays } from 'date-fns'
 import { useLang } from '@/i18n'
 import { useAuth } from '@/context/AuthContext'
-import { useTheme } from '@/providers/ThemeProvider'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useProducts, useBatches, useSales } from '@/db/hooks'
 import { calculateBatchRisk, calcExpiryStats } from '@/engines/expiry'
-import { Card, DemoBadge } from '@/components/ui'
+import { DemoBadge } from '@/components/ui'
 import { toBengaliDigits } from '@/lib/bn'
-import { AnimatedNumber, Sparkline } from '@/components/motion'
+import { CountUp, Sparkline } from '@/components/motion'
 import {
   api,
   getAuditedOutletId,
@@ -41,33 +36,32 @@ import {
   type OutletInventoryItem,
   type ExpiryBatchItem,
 } from '@/lib/api'
-import type { Product, Batch, Sale, ProductCategory } from '@/types'
+import type { Product, Batch, ProductCategory } from '@/types'
 
 const CATEGORY_COLORS: Record<string, string> = {
-  grain: '#F2A900',
-  oil: '#CC6F00',
-  dairy: '#3B82F6',
-  vegetables: '#10B981',
-  spices: '#EF4444',
-  beverages: '#8B5CF6',
-  snacks: '#F59E0B',
-  cleaning: '#06B6D4',
-  other: '#6B7280',
+  grain: '#D9AD35',
+  oil: '#C58A28',
+  dairy: '#4D7C8A',
+  vegetables: '#39865A',
+  spices: '#B94A42',
+  beverages: '#6F5B97',
+  snacks: '#E6B84C',
+  cleaning: '#5E7C4D',
+  other: '#7D6652',
 }
 
 const RISK_COLORS: Record<string, string> = {
-  expired: '#DC2626',
+  expired: '#B94A42',
   high: '#EA580C',
-  medium: '#D97706',
-  low: '#EAB308',
-  safe: '#16A34A',
+  medium: '#C58A28',
+  low: '#D9AD35',
+  safe: '#39865A',
 }
 
 export default function Reports() {
   const { t, lang, formatNum, formatCurrency } = useLang()
   const { user, invalidateSession } = useAuth()
   const { currentShop } = useShopContext()
-  const { isDark } = useTheme()
 
   const shopId = currentShop?.id || ''
   const rawProducts = useProducts(shopId, user?.id) as Product[] | undefined
@@ -78,7 +72,7 @@ export default function Reports() {
   const batches = rawBatches || []
   const sales = rawSales || []
 
-  // Backend Integration State (Stage 4.9 + Hybrid Authoritative Reports)
+  // Backend Integration State
   const outletId = getAuditedOutletId(shopId)
   const [backendTrend, setBackendTrend] = useState<SalesTrendResponse | null>(null)
   const [backendInventory, setBackendInventory] = useState<OutletInventoryItem[] | null>(null)
@@ -135,9 +129,8 @@ export default function Reports() {
     ? 'backend'
     : 'local'
 
-  // 1. Sales Trend Data (last 30 days)
   const salesTrendData = useMemo(() => {
-    const days = Array.from({ length: 30 }, (_, i) => {
+    return Array.from({ length: 30 }, (_, i) => {
       const d = subDays(new Date(), 29 - i)
       const dayStr = format(d, 'yyyy-MM-dd')
       const label = format(d, 'dd MMM')
@@ -146,17 +139,14 @@ export default function Reports() {
         .reduce((sum, s) => sum + s.quantity * s.pricePerUnit, 0)
       return { date: label, total }
     })
-    return days
   }, [sales])
 
-  // Provenance-isolated displayed trend data (Never silently mix backend and mock data)
   const displayedTrendData = useMemo(() => {
     if (backendTrend && backendTrend.trend && backendTrend.trend.length > 0) {
       return backendTrend.trend.map((pt) => {
         const d = new Date(pt.date + 'T00:00:00')
-        const label = format(d, 'dd MMM')
         return {
-          date: label,
+          date: format(d, 'dd MMM'),
           total: pt.revenue_bdt,
           transactions: pt.transaction_count,
         }
@@ -169,22 +159,19 @@ export default function Reports() {
     ? backendTrend.total_revenue_bdt
     : salesTrendData.reduce((acc, s) => acc + s.total, 0)
 
-  // 2. Inventory Distribution by Category (Backend first, user-scoped Dexie offline)
   const categoryData = useMemo(() => {
     const map = new Map<string, number>()
     if (backendInventory !== null) {
       for (const item of backendInventory) {
         if (item.available_quantity <= 0) continue
-        const current = map.get(item.category) || 0
-        map.set(item.category, current + item.available_quantity)
+        map.set(item.category, (map.get(item.category) || 0) + item.available_quantity)
       }
     } else {
       for (const p of products) {
         const pBatches = batches.filter((b) => b.productId === p.id && !b.deleted)
         const totalStock = pBatches.reduce((acc, b) => acc + b.quantity, 0)
         if (totalStock <= 0) continue
-        const current = map.get(p.category) || 0
-        map.set(p.category, current + totalStock)
+        map.set(p.category, (map.get(p.category) || 0) + totalStock)
       }
     }
 
@@ -195,7 +182,6 @@ export default function Reports() {
     }))
   }, [backendInventory, products, batches, t])
 
-  // 3. Low Stock Items (top 6 with lowest stock)
   const lowStockData = useMemo(() => {
     if (backendInventory !== null) {
       return backendInventory
@@ -218,7 +204,6 @@ export default function Reports() {
       .slice(0, 6)
   }, [backendInventory, products, batches, lang])
 
-  // 4. Expiry Risk Breakdown
   const batchesWithRisk = useMemo(() => {
     const prodMap = new Map(products.map((p) => [p.id, p]))
     return batches
@@ -290,148 +275,135 @@ export default function Reports() {
     ]
   }, [backendExpiryBatches, batchesWithRisk, t])
 
-  // Axis stroke & Tooltip styles depending on dark mode
-  const axisColor = isDark ? '#A0785A' : '#7D5A38'
+  const formatMoney = (v: number) => formatCurrency(Math.round(v))
+
   const tooltipContentStyle = {
-    backgroundColor: isDark ? '#261408' : '#FFFDF5',
-    borderColor: isDark ? '#6B3E14' : '#F0D080',
-    color: isDark ? '#FFFDF5' : '#4D2A00',
-    borderRadius: '12px',
+    backgroundColor: 'var(--surface)',
+    borderColor: 'var(--border)',
+    color: 'var(--text-primary)',
+    borderRadius: '14px',
     fontSize: '12px',
-    boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
-  }
-  const tooltipItemStyle = {
-    color: isDark ? '#FFFDF5' : '#4D2A00',
-  }
-  const tooltipLabelStyle = {
-    color: isDark ? '#FFFDF5' : '#4D2A00',
-    fontWeight: 'bold',
   }
 
   return (
-    <div className="space-y-6">
-      {/* Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="max-w-7xl mx-auto space-y-6">
+      {/* Header */}
+      <section className="rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="text-2xl sm:text-[28px] font-bold text-hk-text">
+            {t.reports.salesTrend || (lang === 'bn' ? 'রিপোর্ট ও বিশ্লেষণ' : 'Reports & Insights')}
+          </h1>
+          <DemoBadge
+            source={dataSource}
+            outletId={outletId}
+            error={trendError}
+            onRetry={fetchSalesTrend}
+          />
+        </div>
+        <p className="text-sm text-hk-muted mt-1">
+          {backendTrend
+            ? lang === 'bn'
+              ? `৩০ দিনের ক্যালেন্ডার রাজস্ব ও ইনভেন্টরি বিশ্লেষণ (${outletId})`
+              : `30-day sales trend and inventory analytics (${outletId})`
+            : lang === 'bn'
+            ? 'বিক্রয়ের প্রবণতা, ইনভেন্টরি বিন্যাস ও ক্ষতি কমানোর বিশ্লেষণ'
+            : 'Sales trends, stock distribution, and wastage reduction analytics'}
+        </p>
+      </section>
+
+      {/* High-Contrast Dark Espresso Executive Banner */}
+      <section className="rounded-hk-xl bg-[#382719] text-[#FAF7EF] dark:bg-[#262626] dark:text-[#F5F2EB] border border-[#D9AD35]/40 dark:border-[#E6B84C]/40 p-5 sm:p-6 shadow-hk-md grid grid-cols-1 sm:grid-cols-3 gap-5 items-center">
         <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-bold text-brand-brown dark:text-brand-cream">
-              {t.reports.salesTrend || (lang === 'bn' ? 'রিপোর্ট ও বিশ্লেষণ' : 'Reports & Insights')}
-            </h1>
-            <DemoBadge
-              source={dataSource}
-              outletId={outletId}
-              error={trendError}
-              onRetry={fetchSalesTrend}
-            />
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#D6C7B3] dark:text-[#B3ACA1]">
+              {lang === 'bn' ? 'মোট বিক্রয় (৩০ দিন)' : 'Total Sales (30 Days)'}
+            </p>
+            <Sparkline data={displayedTrendData.map((d) => d.total)} color="#65B984" width={68} height={20} />
           </div>
-          <p className="text-sm text-brand-brown/70 dark:text-brand-cream/70 mt-1">
-            {backendTrend
-              ? (lang === 'bn'
-                  ? `ব্যাকএন্ড ৩০-দিনের নির্ভুল বিক্রয় প্রবণতা (${outletId}): মোট ৳${formatNum(backendTrend.total_revenue_bdt)}`
-                  : `Backend 30-Day Sales Trend (${outletId}): Total ৳${formatNum(backendTrend.total_revenue_bdt)}`)
-              : (lang === 'bn'
-                  ? 'বিক্রয়ের প্রবণতা, ইনভেন্টরি বিন্যাস ও ক্ষতি কমানোর বিশ্লেষণ'
-                  : 'Sales trends, stock distribution, and wastage reduction analytics')}
+          <p className="text-2xl sm:text-3xl font-bold text-[#FFFDF8] dark:text-[#F5F2EB] mt-1">
+            <CountUp value={displayedTotalRevenue} formatter={formatMoney} />
+          </p>
+          {backendTrend && (
+            <p className="text-xs text-[#D6C7B3] mt-1">
+              গড় দৈনিক: ৳{formatNum(backendTrend.average_daily_revenue_bdt)} • লেনদেন: {toBengaliDigits(backendTrend.total_transactions)} টি
+            </p>
+          )}
+        </div>
+
+        <div className="sm:border-l sm:border-[#FAF7EF]/15 sm:pl-5">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#D6C7B3] dark:text-[#B3ACA1]">
+            {t.dashboard.potentialWastage}
+          </p>
+          <p className="text-2xl sm:text-3xl font-bold text-[#F27B72] mt-1">
+            <CountUp value={expiryStats.estimatedLoss} formatter={formatMoney} />
+          </p>
+          <p className="text-xs text-[#D6C7B3] mt-1">
+            {lang === 'bn' ? 'ছাড় ছাড়া সম্ভাব্য অপচয় ঝুঁকি' : 'Estimated if unsold before expiry'}
           </p>
         </div>
-      </div>
 
-      {/* Wastage Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="p-4 border-l-4 border-l-red-500">
-          <span className="text-xs font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-            {t.dashboard.potentialWastage}
-          </span>
-          <div className="text-2xl font-bold text-red-600 mt-1">
-            <AnimatedNumber value={expiryStats.estimatedLoss} isCurrency />
+        <div className="sm:border-l sm:border-[#FAF7EF]/15 sm:pl-5 flex sm:justify-end">
+          <div className="px-4 py-3 rounded-2xl bg-[#FAF7EF]/10 border border-[#FAF7EF]/15 sm:text-right">
+            <p className="text-[11px] text-[#D6C7B3] dark:text-[#B3ACA1]">{t.expiry.highRiskBatches}</p>
+            <p className="text-xl font-bold text-[#DDB33D] dark:text-[#E6B84C]">
+              {formatNum(expiryStats.highRiskBatches)} {lang === 'bn' ? 'টি ব্যাচ' : 'batches'}
+            </p>
           </div>
-          <span className="text-xs text-brand-brown/60 dark:text-brand-cream/60 mt-0.5 block">
-            {lang === 'bn' ? 'যদি কোনো ছাড় ছাড়া মেয়াদ শেষ হয়' : 'Estimated if unsold at full price'}
-          </span>
-        </Card>
+        </div>
+      </section>
 
-        <Card className="p-4 border-l-4 border-l-amber-500">
-          <span className="text-xs font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-            {t.expiry.highRiskBatches}
-          </span>
-          <div className="text-2xl font-bold text-amber-600 mt-1">
-            <AnimatedNumber value={expiryStats.highRiskBatches} /> {lang === 'bn' ? 'টি ব্যাচ' : 'batches'}
-          </div>
-          <span className="text-xs text-brand-brown/60 dark:text-brand-cream/60 mt-0.5 block">
-            {lang === 'bn' ? 'আগামী ৩ দিনের মধ্যে মেয়াদ শেষ' : 'Expiring within 3 days'}
-          </span>
-        </Card>
-
-        <Card className="p-4 border-l-4 border-l-green-500 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
-                {lang === 'bn' ? 'মোট বিক্রয় (গত ৩০ দিন)' : 'Total Sales (30 Days)'}
-              </span>
-              <Sparkline data={displayedTrendData.map((d) => d.total)} color="#16A34A" width={70} height={22} />
-            </div>
-            <div className="text-2xl font-bold text-green-600 mt-1">
-              <AnimatedNumber value={displayedTotalRevenue} isCurrency />
-            </div>
-          </div>
-          <span className="text-xs text-brand-brown/60 dark:text-brand-cream/60 mt-0.5 block">
-            {backendTrend
-              ? `গড় দৈনিক: ৳${formatNum(backendTrend.average_daily_revenue_bdt)} • লেনদেন: ${toBengaliDigits(backendTrend.total_transactions)} টি`
-              : (lang === 'bn' ? 'নগদ আয়' : 'Gross revenue')}
-          </span>
-        </Card>
-      </div>
-
-      {/* Chart 1: Sales Trend */}
-      <Card className="p-5 space-y-3">
+      {/* Main Sales Trend Chart */}
+      <section className="rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm space-y-3">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-bold text-base text-brand-brown dark:text-brand-cream flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-brand-orange" />
+            <h2 className="font-bold text-lg text-hk-text flex items-center gap-2">
+              <TrendingUp className="w-5 h-5 text-hk-primary" />
               <span>{t.reports.salesTrend} (৳)</span>
-            </h3>
-            <p className="text-xs text-brand-brown/60 dark:text-brand-cream/60">
+            </h2>
+            <p className="text-xs text-hk-muted">
               {backendTrend
-                ? `ধারাবাহিক ৩০ দিনের ক্যালেন্ডার রাজস্ব প্রবাহ (${backendTrend.days} দিন, শূন্য-পূরণকৃত)`
-                : (lang === 'bn' ? 'গত ৩০ দিনের দৈনিক বিক্রয়ের পরিমাণ' : 'Daily sales totals over the last 30 days')}
+                ? `ধারাবাহিক ৩০ দিনের ক্যালেন্ডার রাজস্ব প্রবাহ (${backendTrend.days} দিন)`
+                : lang === 'bn'
+                ? 'গত ৩০ দিনের দৈনিক বিক্রয়ের পরিমাণ'
+                : 'Daily sales totals over the last 30 days'}
             </p>
           </div>
         </div>
 
-        <div className="h-64 w-full pt-4">
+        <div className="h-72 w-full pt-2">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={displayedTrendData} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
-              <XAxis dataKey="date" tick={{ fontSize: 11 }} stroke={axisColor} />
-              <YAxis tick={{ fontSize: 11 }} stroke={axisColor} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+              <XAxis dataKey="date" tick={{ fontSize: 11 }} stroke="var(--text-secondary)" />
+              <YAxis tick={{ fontSize: 11 }} stroke="var(--text-secondary)" />
               <Tooltip
                 formatter={(val: number) => [formatCurrency(val), lang === 'bn' ? 'বিক্রয়' : 'Sales']}
                 contentStyle={tooltipContentStyle}
-                itemStyle={tooltipItemStyle}
-                labelStyle={tooltipLabelStyle}
+                itemStyle={{ color: 'var(--text-primary)' }}
+                labelStyle={{ color: 'var(--text-primary)', fontWeight: 'bold' }}
               />
               <Line
                 type="monotone"
                 dataKey="total"
-                stroke="#F2A900"
+                stroke="#D9AD35"
                 strokeWidth={3}
-                dot={{ r: 3, fill: '#CC6F00' }}
+                dot={{ r: 3, fill: '#C58A28' }}
                 activeDot={{ r: 6 }}
               />
             </LineChart>
           </ResponsiveContainer>
         </div>
-      </Card>
+      </section>
 
-      {/* Row 2: Category Pie + Low Stock Bar */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Inventory Category Distribution */}
-        <Card className="p-5 space-y-3 flex flex-col justify-between">
+      {/* Row 2: Category Donut + Low Stock Analysis */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <section className="lg:col-span-5 rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm flex flex-col justify-between space-y-3">
           <div>
-            <h3 className="font-bold text-base text-brand-brown dark:text-brand-cream flex items-center gap-2">
-              <PieIcon className="w-5 h-5 text-brand-orange" />
+            <h2 className="font-bold text-lg text-hk-text flex items-center gap-2">
+              <PieIcon className="w-5 h-5 text-hk-primary" />
               <span>{t.reports.inventoryDistribution}</span>
-            </h3>
-            <p className="text-xs text-brand-brown/60 dark:text-brand-cream/60">
+            </h2>
+            <p className="text-xs text-hk-muted">
               {lang === 'bn' ? 'বিভাগভিত্তিক মোট পণ্যের মজুদ সংখ্যা' : 'Stock quantity by product category'}
             </p>
           </div>
@@ -443,8 +415,8 @@ export default function Reports() {
                   data={categoryData}
                   cx="50%"
                   cy="50%"
-                  innerRadius={50}
-                  outerRadius={80}
+                  innerRadius={52}
+                  outerRadius={82}
                   paddingAngle={3}
                   dataKey="value"
                   label={(entry) => entry.name}
@@ -452,7 +424,7 @@ export default function Reports() {
                   {categoryData.map((entry, index) => (
                     <Cell
                       key={`cell-${index}`}
-                      fill={CATEGORY_COLORS[entry.category] || '#F2A900'}
+                      fill={CATEGORY_COLORS[entry.category] || '#D9AD35'}
                     />
                   ))}
                 </Pie>
@@ -462,29 +434,29 @@ export default function Reports() {
                     lang === 'bn' ? 'মজুদ' : 'Stock',
                   ]}
                   contentStyle={tooltipContentStyle}
-                  itemStyle={tooltipItemStyle}
-                  labelStyle={tooltipLabelStyle}
+                  itemStyle={{ color: 'var(--text-primary)' }}
                 />
               </PieChart>
             </ResponsiveContainer>
           </div>
-        </Card>
+        </section>
 
-        {/* Low Stock Analysis */}
-        <Card className="p-5 space-y-3 flex flex-col justify-between">
+        <section className="lg:col-span-7 rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm flex flex-col justify-between space-y-3">
           <div>
-            <h3 className="font-bold text-base text-brand-brown dark:text-brand-cream flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-amber-600" />
+            <h2 className="font-bold text-lg text-hk-text flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-hk-warning" />
               <span>{t.reports.lowStockAnalysis}</span>
-            </h3>
-            <p className="text-xs text-brand-brown/60 dark:text-brand-cream/60">
-              {lang === 'bn' ? 'যেসব পণ্যের মজুদ সবচেয়ে দ্রুত ফুরিয়ে আসছে' : 'Products with lowest current inventory'}
+            </h2>
+            <p className="text-xs text-hk-muted">
+              {lang === 'bn'
+                ? 'যেসব পণ্যের মজুদ সবচেয়ে দ্রুত ফুরিয়ে আসছে'
+                : 'Products with lowest current inventory'}
             </p>
           </div>
 
           <div className="h-64 w-full">
             {lowStockData.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-sm text-green-700">
+              <div className="h-full flex items-center justify-center text-sm text-hk-success">
                 {lang === 'bn' ? 'সকল পণ্যের পর্যাপ্ত মজুদ আছে' : 'All products have healthy stock levels'}
               </div>
             ) : (
@@ -494,65 +466,62 @@ export default function Reports() {
                   layout="vertical"
                   margin={{ top: 5, right: 20, left: 40, bottom: 5 }}
                 >
-                  <XAxis type="number" stroke={axisColor} tick={{ fontSize: 11 }} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" horizontal={false} />
+                  <XAxis type="number" stroke="var(--text-secondary)" tick={{ fontSize: 11 }} />
                   <YAxis
                     dataKey="name"
                     type="category"
-                    stroke={axisColor}
+                    stroke="var(--text-secondary)"
                     tick={{ fontSize: 11 }}
-                    width={90}
+                    width={96}
                   />
                   <Tooltip
                     formatter={(val: number) => [`${formatNum(val)} units`, 'Stock']}
                     contentStyle={tooltipContentStyle}
-                    itemStyle={tooltipItemStyle}
-                    labelStyle={tooltipLabelStyle}
+                    itemStyle={{ color: 'var(--text-primary)' }}
                   />
-                  <Bar dataKey="stock" fill="#EA580C" radius={[0, 4, 4, 0]} />
+                  <Bar dataKey="stock" fill="#C58A28" radius={[0, 8, 8, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
           </div>
-        </Card>
+        </section>
       </div>
 
       {/* Row 3: Expiry Risk Distribution */}
-      <Card className="p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="font-bold text-base text-brand-brown dark:text-brand-cream flex items-center gap-2">
-              <Clock className="w-5 h-5 text-brand-orange" />
-              <span>{t.reports.expiryRisk}</span>
-            </h3>
-            <p className="text-xs text-brand-brown/60 dark:text-brand-cream/60">
-              {lang === 'bn'
-                ? 'ঝুঁকি স্তর অনুযায়ী ব্যাচগুলোর বণ্টন'
-                : 'Batch count segmented by risk tier'}
-            </p>
-          </div>
+      <section className="rounded-hk-xl bg-hk-surface border border-hk-border p-5 sm:p-6 shadow-hk-sm space-y-3">
+        <div>
+          <h2 className="font-bold text-lg text-hk-text flex items-center gap-2">
+            <Clock className="w-5 h-5 text-hk-primary" />
+            <span>{t.reports.expiryRisk}</span>
+          </h2>
+          <p className="text-xs text-hk-muted">
+            {lang === 'bn'
+              ? 'ঝুঁকি স্তর অনুযায়ী ব্যাচগুলোর বণ্টন'
+              : 'Batch count segmented by risk tier'}
+          </p>
         </div>
 
-        <div className="h-48 w-full pt-2">
+        <div className="h-52 w-full pt-2">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={riskDistributionData} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
-              <XAxis dataKey="name" stroke={axisColor} tick={{ fontSize: 11 }} />
-              <YAxis stroke={axisColor} tick={{ fontSize: 11 }} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+              <XAxis dataKey="name" stroke="var(--text-secondary)" tick={{ fontSize: 11 }} />
+              <YAxis stroke="var(--text-secondary)" tick={{ fontSize: 11 }} />
               <Tooltip
                 formatter={(val: number) => [formatNum(val), lang === 'bn' ? 'ব্যাচ সংখ্যা' : 'Batches']}
                 contentStyle={tooltipContentStyle}
-                itemStyle={tooltipItemStyle}
-                labelStyle={tooltipLabelStyle}
+                itemStyle={{ color: 'var(--text-primary)' }}
               />
-              <Bar dataKey="count" radius={[6, 6, 0, 0]}>
+              <Bar dataKey="count" radius={[8, 8, 0, 0]}>
                 {riskDistributionData.map((entry, index) => (
-                  <Cell key={`cell-${index}`} fill={RISK_COLORS[entry.key] || '#F2A900'} />
+                  <Cell key={`cell-${index}`} fill={RISK_COLORS[entry.key] || '#D9AD35'} />
                 ))}
               </Bar>
             </BarChart>
           </ResponsiveContainer>
         </div>
-      </Card>
+      </section>
     </div>
   )
 }
-

@@ -194,10 +194,10 @@ export function ProgressRing({
           </div>
         ) : (
           <div className="flex flex-col items-center leading-none">
-            <span className="text-xs font-extrabold text-brand-brown">
+            <span className="text-xs font-extrabold text-hk-text">
               {toBengaliDigits(completed)}/{toBengaliDigits(total)}
             </span>
-            <span className="text-[9px] font-semibold text-brand-orange mt-0.5">
+            <span className="text-[9px] font-semibold text-hk-primary mt-0.5">
               সম্পন্ন
             </span>
           </div>
@@ -235,15 +235,15 @@ export function StockBar({
   const isLowStock = current <= threshold
 
   const fillColor = isLowStock ? '#DC2626' : '#16A34A'
-  const bgColor = isLowStock ? 'bg-red-100' : 'bg-green-100'
+  const bgColor = isLowStock ? 'bg-red-100 dark:bg-red-950/50' : 'bg-green-100 dark:bg-green-950/50'
 
   return (
     <div className={cn('w-full space-y-1.5', className)}>
       {(label || showNumbers) && (
-        <div className="flex items-center justify-between text-xs font-bold text-brand-brown">
+        <div className="flex items-center justify-between text-xs font-bold text-hk-text">
           {label && <span>{label}</span>}
           {showNumbers && (
-            <span className={cn('tabular-nums', isLowStock ? 'text-red-600' : 'text-green-700')}>
+            <span className={cn('tabular-nums', isLowStock ? 'text-hk-danger' : 'text-hk-success')}>
               {toBengaliDigits(current)} / {toBengaliDigits(max)} {unit}
             </span>
           )}
@@ -998,7 +998,7 @@ export function SwipeRow({
         dragElastic={0.2}
         onDragEnd={handleDragEnd}
         style={{ x }}
-        className="relative z-10 bg-white shadow-sm"
+        className="relative z-10 bg-card shadow-sm"
       >
         {children}
       </motion.div>

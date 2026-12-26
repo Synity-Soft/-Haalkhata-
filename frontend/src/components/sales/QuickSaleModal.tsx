@@ -1,6 +1,16 @@
-import { useState, useEffect, useCallback } from 'react'
+// Quick POS & Cashier Checkout Modal / Drawer: 2-column POS grid + Cart wired to atomic FEFO backend & Dexie fallback
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { Drawer } from 'vaul'
-import { ShoppingBag, Plus, Minus, Check, X, Sparkles, Search, AlertCircle } from 'lucide-react'
+import {
+  ShoppingBag,
+  ShoppingCart,
+  Plus,
+  Minus,
+  Check,
+  X,
+  Search,
+  AlertCircle,
+} from 'lucide-react'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useAuth } from '@/context/AuthContext'
 import { useProducts, useBatches } from '@/db/hooks'
@@ -34,6 +44,23 @@ interface DisplayProduct {
   unit: string
 }
 
+const POS_BANNER_PALETTE = [
+  'bg-[#D9AD35] text-[#2C1D11]',
+  'bg-[#39865A] text-[#FFFDF8]',
+  'bg-[#C58A28] text-[#FFFDF8]',
+  'bg-[#4D7C8A] text-[#FFFDF8]',
+  'bg-[#B94A42] text-[#FFFDF8]',
+  'bg-[#7D6652] text-[#FFFDF8]',
+]
+
+function getBannerClass(category: string): string {
+  let hash = 0
+  for (let i = 0; i < category.length; i += 1) {
+    hash = (hash * 31 + category.charCodeAt(i)) >>> 0
+  }
+  return POS_BANNER_PALETTE[hash % POS_BANNER_PALETTE.length]
+}
+
 export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
   const { user } = useAuth()
   const { currentShop } = useShopContext()
@@ -43,16 +70,31 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
   const auditedOutletId = shopId ? getAuditedOutletId(shopId) : null
   const isBackendAuth = Boolean(auditedOutletId && api.getAuthToken())
 
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  )
   const [backendProducts, setBackendProducts] = useState<OutletInventoryItem[]>([])
   const [loadingInventory, setLoadingInventory] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState<string>('all')
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'bKash' | 'Card'>('Cash')
   const [cart, setCart] = useState<Record<string, CartItem>>({})
   const [tappedProductId, setTappedProductId] = useState<string | null>(null)
   const [showCoinDrop, setShowCoinDrop] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(
+    () => `TXN-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(max-width: 1023px)')
+    const update = () => setIsMobile(mq.matches)
+    update()
+    mq.addEventListener('change', update)
+    return () => mq.removeEventListener('change', update)
+  }, [])
 
   const loadBackendInventory = useCallback(async () => {
     if (!auditedOutletId || !api.getAuthToken()) return
@@ -81,34 +123,55 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
     return () => window.removeEventListener('haalkhata:data-updated', onUpdated)
   }, [isBackendAuth, loadBackendInventory])
 
-  const displayProducts: DisplayProduct[] = isBackendAuth
-    ? backendProducts.map((item) => ({
-        id: item.product_id,
-        name: item.product_name_bn || item.product_name,
-        category: item.category,
-        sellingPrice: item.selling_price_bdt ?? 0,
-        availableStock: item.available_quantity,
-        unit: item.unit,
-      }))
-    : localProducts.map((p) => {
-        const stock = localBatches
-          .filter((b) => b.productId === p.id && !b.deleted)
-          .reduce((sum, b) => sum + (b.quantity ?? (b as any).currentQuantity ?? 0), 0)
-        return {
-          id: p.id,
-          name: p.name,
-          category: p.category,
-          sellingPrice: p.sellingPrice || 100,
-          availableStock: stock,
-          unit: p.unit || 'পিস',
-        }
-      })
+  const displayProducts: DisplayProduct[] = useMemo(
+    () =>
+      isBackendAuth
+        ? backendProducts.map((item) => ({
+            id: item.product_id,
+            name: item.product_name_bn || item.product_name,
+            category: item.category,
+            sellingPrice: item.selling_price_bdt ?? 0,
+            availableStock: item.available_quantity,
+            unit: item.unit,
+          }))
+        : localProducts.map((p) => {
+            const stock = localBatches
+              .filter((b) => b.productId === p.id && !b.deleted)
+              .reduce((sum, b) => sum + (b.quantity ?? (b as any).currentQuantity ?? 0), 0)
+            return {
+              id: p.id,
+              name: p.name,
+              category: p.category,
+              sellingPrice: p.sellingPrice || 100,
+              availableStock: stock,
+              unit: p.unit || 'পিস',
+            }
+          }),
+    [isBackendAuth, backendProducts, localProducts, localBatches]
+  )
 
-  const filteredProducts = displayProducts.filter((p) => {
-    if (!searchQuery.trim()) return true
-    const q = searchQuery.toLowerCase()
-    return p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)
-  })
+  const categories = useMemo(() => {
+    const set = new Set<string>()
+    for (const p of displayProducts) {
+      if (p.category) set.add(p.category)
+    }
+    return Array.from(set).slice(0, 7)
+  }, [displayProducts])
+
+  const filteredProducts = useMemo(
+    () =>
+      displayProducts.filter((p) => {
+        if (categoryFilter !== 'all' && p.category !== categoryFilter) return false
+        if (!searchQuery.trim()) return true
+        const q = searchQuery.toLowerCase()
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          p.id.toLowerCase().includes(q)
+        )
+      }),
+    [displayProducts, categoryFilter, searchQuery]
+  )
 
   const resetIdempotencyKey = () => {
     setIdempotencyKey(`TXN-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
@@ -131,7 +194,7 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
     }
 
     setTappedProductId(p.id)
-    setTimeout(() => setTappedProductId(null), 300)
+    setTimeout(() => setTappedProductId(null), 260)
     resetIdempotencyKey()
 
     setCart((prev) => ({
@@ -201,7 +264,9 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
 
         for (const item of cartList) {
           const matchingBatch = localBatches.find(
-            (b) => b.productId === item.productId && (b.quantity ?? (b as any).currentQuantity ?? 0) > 0
+            (b) =>
+              b.productId === item.productId &&
+              (b.quantity ?? (b as any).currentQuantity ?? 0) > 0
           )
 
           await addSale({
@@ -248,210 +313,286 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
   if (!isOpen) return null
 
   const content = (
-    <div className="flex flex-col h-full max-h-[85vh] bg-card text-text border-t border-border">
+    <div className="flex flex-col h-full max-h-[90dvh] bg-hk-surface text-hk-text">
       {/* Header */}
-      <div className="p-4 border-b border-border flex items-center justify-between bg-background-secondary">
-        <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-accent flex items-center justify-center text-[#493522] shadow-sm font-bold">
+      <div className="p-4 sm:px-6 border-b border-hk-border flex items-center justify-between bg-hk-surface2/70">
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-hk-primary text-hk-primaryText flex items-center justify-center shadow-hk-sm font-bold">
             <ShoppingBag className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base sm:text-lg font-bold text-text">
-              বিক্রি লিখুন (Quick Cashier)
+            <h2 className="text-base sm:text-xl font-bold text-hk-text">
+              পিওএস ও দ্রুত বিক্রি (Quick POS)
             </h2>
-            <p className="text-xs text-text-secondary">
-              পণ্যে ট্যাপ করলে পরিমাণ +১ যোগ হবে
+            <p className="text-xs text-hk-muted">
+              পণ্যে ট্যাপ করে কার্টে যোগ করুন • FEFO অটো-ব্যাচ সমন্বয়
             </p>
           </div>
         </div>
         <button
+          type="button"
           onClick={onClose}
-          className="w-8 h-8 rounded-lg flex items-center justify-center text-text-secondary hover:bg-background-secondary"
+          aria-label="Close POS"
+          className="min-w-[48px] min-h-[48px] rounded-full flex items-center justify-center text-hk-muted hover:text-hk-text hover:bg-hk-surface border border-transparent hover:border-hk-border transition-colors"
         >
           <X className="w-5 h-5" />
         </button>
       </div>
 
-      {/* Main Body */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* Search & Payment Method */}
-        <div className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-text-secondary absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="পণ্য খুঁজুন (নাম বা কোড)..."
-              className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-border bg-background focus:outline-none focus:ring-2 focus:ring-accent"
-            />
-          </div>
-          {isBackendAuth && (
-            <select
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value as 'Cash' | 'bKash' | 'Card')}
-              className="px-3 py-2 text-xs font-semibold rounded-xl border border-border bg-background focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              <option value="Cash">নগদ (Cash)</option>
-              <option value="bKash">বিকাশ (bKash)</option>
-              <option value="Card">কার্ড (Card)</option>
-            </select>
-          )}
-        </div>
-
+      {/* Main Split POS Layout */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-5">
         {errorMsg && (
-          <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+          <div className="mb-4 p-3 rounded-hk-md bg-hk-danger-soft border border-hk-danger/40 text-hk-danger text-xs font-medium flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{errorMsg}</span>
           </div>
         )}
 
-        {/* Product Grid */}
-        <div>
-          <div className="text-xs font-bold text-accent uppercase tracking-wider mb-2 flex items-center justify-between gap-1.5">
-            <span className="flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{isBackendAuth ? 'দোকানের লাইভ পণ্য তালিকা' : 'জনপ্রিয় পণ্য তালিকা'}</span>
-            </span>
-            {loadingInventory && <span className="text-[11px] text-text-secondary font-normal">লোড হচ্ছে...</span>}
-          </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left: Search, Category Pills & Colorful Product Grid */}
+          <div className="lg:col-span-7 space-y-3.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-hk-muted absolute left-4 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="পণ্য খুঁজুন (নাম বা কোড)..."
+                className="w-full min-h-[44px] pl-11 pr-4 text-sm rounded-full border border-hk-border bg-hk-surface2/60 text-hk-text focus:outline-none focus:ring-2 focus:ring-hk-primary"
+              />
+            </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-            {filteredProducts.slice(0, 16).map((p) => {
-              const inCart = cart[p.id]
-              const isTilted = tappedProductId === p.id
-
-              return (
-                <div
-                  key={p.id}
-                  onClick={() => handleProductTap(p)}
+            {categories.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('all')}
                   className={cn(
-                    'p-3 rounded-2xl border flex flex-col items-center text-center justify-between cursor-pointer select-none transition-all',
-                    'hover:shadow-card active:scale-95 bg-elevated text-text',
-                    p.availableStock <= 0 ? 'opacity-50' : '',
-                    inCart
-                      ? 'border-accent bg-accent/15 ring-2 ring-accent/50'
-                      : 'border-border hover:border-accent'
+                    'min-h-[36px] px-3.5 py-1 rounded-full text-xs font-bold border transition-colors',
+                    categoryFilter === 'all'
+                      ? 'bg-[#382719] text-[#FAF7EF] border-[#382719] dark:bg-hk-primary dark:text-hk-primaryText dark:border-hk-primary'
+                      : 'bg-hk-surface2/60 border-hk-border text-hk-muted hover:text-hk-text'
                   )}
-                  style={{
-                    transform: isTilted ? 'rotate(5deg) scale(1.04)' : 'none',
-                    transition: 'transform 0.15s ease',
-                  }}
                 >
-                  <div className="relative my-1">
-                    <ProductIcon name={p.name} category={p.category} size={44} />
-                    {inCart && (
-                      <span className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-accent text-[#493522] font-extrabold text-xs flex items-center justify-center shadow">
-                        +{toBengaliDigits(inCart.quantity)}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-xs font-bold text-text line-clamp-1 mt-1">
-                    {p.name}
-                  </span>
-                  <span className="text-[11px] font-semibold text-accent mt-0.5">
-                    {formatBengaliCurrency(p.sellingPrice || 100)}
-                  </span>
-                  <span className="text-[10px] text-text-secondary mt-0.5">
-                    মজুদ: {toBengaliDigits(p.availableStock)} {p.unit}
-                  </span>
-                </div>
-              )
-            })}
+                  সব পণ্য
+                </button>
+                {categories.map((cat) => {
+                  const active = categoryFilter === cat
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      className={cn(
+                        'min-h-[36px] px-3.5 py-1 rounded-full text-xs font-bold border transition-colors',
+                        active
+                          ? 'bg-[#382719] text-[#FAF7EF] border-[#382719] dark:bg-hk-primary dark:text-hk-primaryText dark:border-hk-primary'
+                          : 'bg-hk-surface2/60 border-hk-border text-hk-muted hover:text-hk-text'
+                      )}
+                    >
+                      {cat}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            {loadingInventory ? (
+              <div className="py-10 text-center text-xs text-hk-muted">লোড হচ্ছে...</div>
+            ) : filteredProducts.length === 0 ? (
+              <div className="text-center py-8 text-xs text-hk-muted rounded-hk-lg border border-hk-border bg-hk-surface2/40">
+                বিক্রির জন্য কোনো পণ্য পাওয়া যায়নি।
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[46dvh] lg:max-h-[54dvh] overflow-y-auto pr-1">
+                {filteredProducts.slice(0, 24).map((p) => {
+                  const inCart = cart[p.id]
+                  const isTilted = tappedProductId === p.id
+
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={p.availableStock <= 0}
+                      onClick={() => handleProductTap(p)}
+                      style={{
+                        transform: isTilted ? 'scale(0.96)' : 'none',
+                        transition: 'transform 0.14s ease',
+                      }}
+                      className={cn(
+                        'text-left rounded-hk-lg bg-hk-surface border overflow-hidden shadow-hk-sm transition-all disabled:opacity-45 flex flex-col justify-between',
+                        inCart
+                          ? 'border-hk-primary ring-2 ring-hk-primary/35'
+                          : 'border-hk-border hover:border-hk-primary/70'
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          'w-full px-3 py-1.5 text-[11px] font-bold flex items-center justify-between gap-1.5',
+                          getBannerClass(p.category)
+                        )}
+                      >
+                        <span className="truncate">{p.category}</span>
+                        {inCart && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#241A13] dark:bg-[#1B1B1B] text-[#FAF7EF] text-[10px] font-bold shrink-0">
+                            কার্টে: {toBengaliDigits(inCart.quantity)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3 flex-1 flex flex-col justify-between gap-2 w-full">
+                        <div className="flex items-start gap-2">
+                          <ProductIcon name={p.name} category={p.category} size={30} />
+                          <p className="font-bold text-xs sm:text-sm text-hk-text line-clamp-2 leading-snug">
+                            {p.name}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-hk-border/50 w-full">
+                          <span className="font-bold text-hk-primary text-sm sm:text-base">
+                            {formatBengaliCurrency(p.sellingPrice || 100)}
+                          </span>
+                          <span className="text-[11px] text-hk-muted">
+                            স্টক: <strong className="text-hk-text">{toBengaliDigits(p.availableStock)}</strong>
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
-          {filteredProducts.length === 0 && !loadingInventory && (
-            <div className="text-center py-6 text-xs text-text-secondary">
-              বিক্রির জন্য কোনো পণ্য পাওয়া যায়নি।
-            </div>
-          )}
-        </div>
 
-        {/* Current Cart Drawer */}
-        {cartList.length > 0 && (
-          <div className="p-3.5 rounded-2xl bg-amber-50/90 border border-amber-300/80 space-y-2.5">
-            <div className="flex items-center justify-between text-xs font-bold text-brand-brown">
-              <span>নির্বাচিত পণ্য ({toBengaliDigits(totalUnits)} একক)</span>
-              <button
-                onClick={() => setCart({})}
-                className="text-red-600 hover:underline text-[11px]"
-              >
-                খালি করুন
-              </button>
+          {/* Right: Live Cart & Payment Panel */}
+          <div className="lg:col-span-5 rounded-hk-xl bg-hk-surface2/55 border border-hk-border p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-hk-border">
+              <h3 className="text-base font-bold text-hk-text flex items-center gap-2">
+                <ShoppingCart className="w-4 h-4 text-hk-primary" />
+                <span>বিক্রয় কার্ট</span>
+              </h3>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-hk-primary/20 text-hk-text">
+                  {toBengaliDigits(totalUnits)} একক
+                </span>
+                {cartList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCart({})}
+                    className="text-xs font-semibold text-hk-danger hover:underline"
+                  >
+                    খালি করুন
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="divide-y divide-amber-200/60 max-h-36 overflow-y-auto">
-              {cartList.map((item) => (
-                <div key={item.productId} className="py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold truncate">{item.name}</div>
-                    <div className="text-[10px] text-brand-brown/60">
-                      {formatBengaliCurrency(item.price)} × {toBengaliDigits(item.quantity)}
+            {cartList.length === 0 ? (
+              <p className="text-xs text-hk-muted py-10 text-center">
+                বাম পাশ থেকে যেকোনো পণ্যে ট্যাপ করে কার্টে যোগ করুন
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                {cartList.map((item) => (
+                  <div
+                    key={item.productId}
+                    className="p-3 rounded-hk-md bg-hk-surface border border-hk-border flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs sm:text-sm font-bold text-hk-text truncate">{item.name}</p>
+                      <p className="text-[11px] text-hk-muted">
+                        {formatBengaliCurrency(item.price)} × {toBengaliDigits(item.quantity)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => updateQuantity(item.productId, -1)}
+                        aria-label="Decrease quantity"
+                        className="w-9 h-9 rounded-full bg-hk-surface2 border border-hk-border flex items-center justify-center text-hk-text hover:border-hk-primary"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="w-6 text-center text-xs font-extrabold text-hk-text">
+                        {toBengaliDigits(item.quantity)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateQuantity(item.productId, 1)}
+                        aria-label="Increase quantity"
+                        className="w-9 h-9 rounded-full bg-hk-primary flex items-center justify-center text-hk-primaryText font-bold hover:bg-hk-primaryHover"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
+                ))}
+              </div>
+            )}
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        updateQuantity(item.productId, -1)
-                      }}
-                      className="w-7 h-7 rounded-lg bg-white border border-amber-300 flex items-center justify-center text-brand-brown font-bold hover:bg-amber-100"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="text-xs font-extrabold w-5 text-center">
-                      {toBengaliDigits(item.quantity)}
-                    </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        updateQuantity(item.productId, 1)
-                      }}
-                      className="w-7 h-7 rounded-lg bg-brand-yellow flex items-center justify-center text-brand-brown font-bold hover:brightness-105"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+            {isBackendAuth && (
+              <div className="space-y-1.5">
+                <span className="text-xs font-semibold text-hk-muted block">পেমেন্ট মাধ্যম</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'Cash', label: 'নগদ (Cash)' },
+                      { id: 'bKash', label: 'বিকাশ' },
+                      { id: 'Card', label: 'কার্ড' },
+                    ] as const
+                  ).map((pm) => {
+                    const active = paymentMethod === pm.id
+                    return (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(pm.id)}
+                        className={cn(
+                          'min-h-[40px] px-2.5 py-1.5 rounded-full text-xs font-bold border transition-colors',
+                          active
+                            ? 'bg-hk-primary text-hk-primaryText border-hk-primary'
+                            : 'bg-hk-surface border-hk-border text-hk-muted hover:text-hk-text'
+                        )}
+                      >
+                        {pm.label}
+                      </button>
+                    )
+                  })}
                 </div>
-              ))}
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-hk-border flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-semibold text-hk-muted">সর্বমোট বিল</div>
+                <div className="text-2xl font-extrabold text-hk-success">
+                  {formatBengaliCurrency(totalAmount)}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCompleteSale}
+                disabled={cartList.length === 0 || isSubmitting}
+                className="flex-1 min-h-[48px] py-3 px-5 rounded-full font-bold text-sm sm:text-base text-hk-primaryText bg-hk-primary hover:bg-hk-primaryHover active:scale-[0.98] shadow-hk-md transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Check className="w-5 h-5 stroke-[2.5]" />
+                <span>{isSubmitting ? 'সেভ হচ্ছে...' : 'বিক্রি সম্পন্ন করুন'}</span>
+              </button>
             </div>
           </div>
-        )}
-      </div>
-
-      {/* Footer Confirm */}
-      <div className="p-4 border-t border-amber-200/60 bg-white flex items-center justify-between gap-3">
-        <div>
-          <div className="text-[11px] font-semibold text-brand-brown/60">সর্বমোট বিক্রয়</div>
-          <div className="text-xl font-extrabold text-[#15803D]">
-            {formatBengaliCurrency(totalAmount)}
-          </div>
         </div>
-
-        <button
-          onClick={handleCompleteSale}
-          disabled={cartList.length === 0 || isSubmitting}
-          className="flex-1 py-3.5 px-6 rounded-2xl font-extrabold text-sm sm:text-base text-brand-brown bg-gradient-to-r from-brand-yellow to-brand-orange hover:brightness-105 active:scale-95 shadow-lg shadow-amber-500/25 transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <Check className="w-5 h-5 stroke-[2.5]" />
-          <span>{isSubmitting ? 'সেভ হচ্ছে...' : 'বিক্রি সম্পন্ন করুন'}</span>
-        </button>
       </div>
 
       {showCoinDrop && <CoinDrop />}
     </div>
   )
 
-  // Use Vaul drawer on mobile, and centered modal on desktop
-  const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024
-
   if (isMobile) {
     return (
       <Drawer.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm" />
-          <Drawer.Content className="fixed bottom-0 left-0 right-0 z-50 bg-white rounded-t-3xl overflow-hidden outline-none">
-            <div className="mx-auto w-12 h-1.5 flex-shrink-0 rounded-full bg-amber-300 my-2.5" />
+          <Drawer.Content className="fixed bottom-0 left-0 right-0 z-50 bg-hk-surface rounded-t-3xl border-t border-hk-border overflow-hidden outline-none">
+            <div className="mx-auto w-12 h-1.5 flex-shrink-0 rounded-full bg-hk-border my-2.5" />
             {content}
           </Drawer.Content>
         </Drawer.Portal>
@@ -461,7 +602,7 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-xl bg-white rounded-3xl shadow-2xl border border-amber-200/80 overflow-hidden">
+      <div className="w-full max-w-5xl bg-hk-surface rounded-hk-xl shadow-hk-lg border border-hk-border overflow-hidden">
         {content}
       </div>
     </div>

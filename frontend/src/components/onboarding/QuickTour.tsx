@@ -84,13 +84,13 @@ export function QuickTour() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-md bg-[#FFFDF5] rounded-3xl shadow-2xl border-2 border-brand-yellow/60 overflow-hidden flex flex-col p-6 space-y-5">
+      <div className="w-full max-w-md bg-hk-surface text-hk-text rounded-hk-xl shadow-hk-lg border border-hk-border overflow-hidden flex flex-col p-6 space-y-5">
         {/* Step Indicator */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4 text-brand-orange" />
-            <span className="text-xs font-bold text-brand-orange uppercase">
-              হাট-বাজার পরিচিতি
+            <Sparkles className="w-4 h-4 text-hk-primary" />
+            <span className="text-xs font-bold text-hk-primary uppercase">
+              হালখাতা পরিচিতি
             </span>
           </div>
 
@@ -100,7 +100,7 @@ export function QuickTour() {
                 key={idx}
                 className={cn(
                   'h-2 rounded-full transition-all',
-                  idx === step ? 'w-6 bg-brand-yellow' : 'w-2 bg-amber-200'
+                  idx === step ? 'w-6 bg-hk-primary' : 'w-2 bg-hk-border'
                 )}
               />
             ))}
@@ -111,39 +111,42 @@ export function QuickTour() {
         <div className="flex flex-col items-center text-center space-y-3 py-2">
           <SoftIcon icon={currentSlide.icon} tone={currentSlide.iconTone} size={72} />
 
-          <div className="w-full bg-amber-50/70 rounded-2xl border border-amber-200/60 p-3">
+          <div className="w-full bg-hk-surface2/75 rounded-hk-md border border-hk-border p-3">
             {currentSlide.illustration}
           </div>
 
-          <h3 className="text-lg font-bold text-brand-brown">
+          <h3 className="text-lg font-bold text-hk-text">
             {currentSlide.title}
           </h3>
-          <p className="text-xs sm:text-sm text-brand-brown/70 leading-relaxed px-2">
+          <p className="text-xs sm:text-sm text-hk-muted leading-relaxed px-2">
             {currentSlide.subtitle}
           </p>
         </div>
 
         {/* Bottom Actions */}
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-amber-100">
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-hk-border">
           <button
+            type="button"
             onClick={handleFinish}
-            className="text-xs font-bold text-brand-brown/60 hover:text-brand-brown py-2.5 px-3"
+            className="text-xs font-bold text-hk-muted hover:text-hk-text py-2.5 px-3 min-h-[44px]"
           >
             বাদ দিন
           </button>
 
           {step < slides.length - 1 ? (
             <button
+              type="button"
               onClick={() => setStep((s) => s + 1)}
-              className="py-3 px-5 rounded-2xl font-bold text-sm bg-brand-yellow hover:brightness-105 text-brand-brown shadow flex items-center gap-1.5 active:scale-95 transition-all"
+              className="min-h-[44px] py-2.5 px-5 rounded-full font-bold text-sm bg-hk-primary hover:bg-hk-primaryHover text-hk-primaryText shadow-hk-sm flex items-center gap-1.5 active:scale-95 transition-all"
             >
               <span>পরবর্তী</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           ) : (
             <button
+              type="button"
               onClick={handleFinish}
-              className="py-3 px-6 rounded-2xl font-bold text-sm bg-gradient-to-r from-brand-yellow to-brand-orange hover:brightness-105 text-brand-brown shadow-lg shadow-amber-500/25 flex items-center gap-1.5 active:scale-95 transition-all"
+              className="min-h-[44px] py-2.5 px-6 rounded-full font-bold text-sm bg-hk-primary hover:bg-hk-primaryHover text-hk-primaryText shadow-hk-md flex items-center gap-1.5 active:scale-95 transition-all"
             >
               <Check className="w-4 h-4 stroke-[3]" />
               <span>শুরু করুন</span>

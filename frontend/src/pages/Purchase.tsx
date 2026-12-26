@@ -47,7 +47,7 @@ import type {
 
 export default function Purchase() {
   const { t, lang, formatNum, formatCurrency } = useLang()
-  const { user } = useAuth()
+  const { user, invalidateSession } = useAuth()
   const { currentShop, shops, selectShopId } = useShopContext()
 
   const shopId = currentShop?.id || ''
@@ -100,13 +100,17 @@ export default function Purchase() {
       setBackendRecs(res.items || [])
       setForecastOriginDate(res.forecast_origin_date || null)
     } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSession()
+        return
+      }
       console.warn('Backend reorder recommendations failed, falling back to local engine:', err)
       setRecsError(err?.detail || err?.message || 'Backend unreachable')
       setBackendRecs(null)
     } finally {
       setRecsLoading(false)
     }
-  }, [outletId, planningPeriod])
+  }, [outletId, planningPeriod, invalidateSession])
 
   useEffect(() => {
     fetchReorderRecommendations()

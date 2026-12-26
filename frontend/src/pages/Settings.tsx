@@ -291,11 +291,11 @@ export default function Settings() {
                 onClick={() => setPreference(mode.id as any)}
                 className={`py-3 px-3 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${
                   isSelected
-                    ? 'bg-brand-yellow text-brand-brown shadow-sm ring-2 ring-brand-orange'
-                    : 'bg-white border border-[#F0D080]/60 text-brand-brown hover:bg-brand-cream/30'
+                    ? 'bg-brand-yellow text-[#493522] shadow-sm ring-2 ring-brand-orange'
+                    : 'bg-hk-surface dark:bg-card border border-hk-border text-hk-text hover:bg-hk-surfaceElevated'
                 }`}
               >
-                <Zap className={`w-4 h-4 ${isSelected ? 'text-brand-brown' : 'text-brand-orange'}`} />
+                <Zap className={`w-4 h-4 ${isSelected ? 'text-[#493522]' : 'text-brand-orange'}`} />
                 <span>{mode.label}</span>
                 <span className="text-[10px] font-normal opacity-75">{mode.desc}</span>
               </button>
@@ -354,7 +354,7 @@ export default function Settings() {
                   {t.areaTypes[currentShop.areaType as keyof typeof t.areaTypes] || currentShop.areaType}
                 </strong>
               </div>
-              <div className="col-span-2">
+              <div className="sm:col-span-2">
                 <span className="text-brand-brown/60 dark:text-brand-cream/60 block">
                   {lang === 'bn' ? 'অবস্থান:' : 'Location:'}
                 </span>

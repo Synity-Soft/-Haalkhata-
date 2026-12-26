@@ -704,7 +704,7 @@ export default function Assistant() {
   }
 
   return (
-    <div className="h-[calc(100vh-12rem)] md:h-[calc(100vh-9rem)] flex flex-col space-y-3">
+    <div className="h-[calc(100dvh-12rem)] md:h-[calc(100dvh-9rem)] flex flex-col space-y-3">
       {/* Top Banner */}
       <div className="flex items-center justify-between px-3.5 py-2.5 bg-purple-500/10 dark:bg-purple-950/20 rounded-2xl border border-purple-200 dark:border-purple-900/40">
         <div className="flex items-center gap-2.5">

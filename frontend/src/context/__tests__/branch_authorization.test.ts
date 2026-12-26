@@ -30,7 +30,7 @@ describe('Branch Authorization & Reconciliation Rules', () => {
       }
       return currentShopId
     }
-    return currentShopId || 'shop-student-01'
+    return currentShopId || ''
   }
 
   // Pure branch switching validator mirror from useShopContext

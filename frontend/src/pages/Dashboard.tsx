@@ -26,9 +26,25 @@ import {
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts'
 import { format, subDays, startOfWeek, startOfMonth } from 'date-fns'
 import { useLang } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/providers/ThemeProvider'
 import { useShopContext } from '@/hooks/useShopContext'
-import { useProducts, useBatches, useSales, useCredits } from '@/db/hooks'
+import { useOnlineStatus } from '@/hooks/useOnlineStatus'
+import {
+  useProducts,
+  useBatches,
+  useSales,
+  useCredits,
+  useSupplierDues,
+  useExpenses,
+  useOutbox,
+} from '@/db/hooks'
+import {
+  computeHybridCreditBreakdown,
+  computeHybridSupplierDueBreakdown,
+  computeHybridExpenseBreakdown,
+  hydrateOutletLedgerFromServer,
+} from '@/lib/sync'
 import { calculateBatchRisk, calcExpiryStats } from '@/engines/expiry'
 import { calcPurchaseSuggestion } from '@/engines/purchase'
 import { getUpcomingFestivals } from '@/engines/festival'
@@ -46,50 +62,34 @@ import {
   type ReorderRecommendationItem,
   type OutletInventoryItem,
 } from '@/lib/api'
-import { INITIAL_EXPENSES } from '@/mock/haalkhataFeatures'
-import type { BatchWithRisk, Product, Expense } from '@/types'
+import type { BatchWithRisk, Product, Expense, Credit, SupplierDue } from '@/types'
 
 export default function Dashboard() {
   const { t, lang, formatNum } = useLang()
+  const { user, invalidateSession } = useAuth()
   const { isDark } = useTheme()
   const { currentShop } = useShopContext()
+  const isOnline = useOnlineStatus()
 
   const [periodTab, setPeriodTab] = useState<'today' | 'week' | 'month'>('today')
   const [quickSaleOpen, setQuickSaleOpen] = useState(false)
   const [voiceModalOpen, setVoiceModalOpen] = useState(false)
 
-  const [expenses, setExpenses] = useState<Expense[]>(() => {
-    try {
-      const saved = localStorage.getItem('haalkhata_expenses')
-      return saved ? JSON.parse(saved) : INITIAL_EXPENSES
-    } catch {
-      return INITIAL_EXPENSES
-    }
-  })
-
-  useEffect(() => {
-    const handleSync = () => {
-      try {
-        const saved = localStorage.getItem('haalkhata_expenses')
-        if (saved) setExpenses(JSON.parse(saved))
-      } catch (e) {
-        console.warn(e)
-      }
-    }
-    window.addEventListener('focus', handleSync)
-    return () => window.removeEventListener('focus', handleSync)
-  }, [])
-
-  const shopId = currentShop?.id || 'shop-student-01'
-  const rawProducts = useProducts(shopId) as Product[] | undefined
-  const rawBatches = useBatches(shopId)
-  const rawSales = useSales(shopId, 30)
-  const rawCredits = useCredits(shopId)
+  const shopId = currentShop?.id || ''
+  const rawProducts = useProducts(shopId, user?.id) as Product[] | undefined
+  const rawBatches = useBatches(shopId, user?.id)
+  const rawSales = useSales(shopId, 30, user?.id)
+  const rawCredits = useCredits(shopId, user?.id) as Credit[] | undefined
+  const rawSupplierDues = useSupplierDues(shopId, user?.id) as SupplierDue[] | undefined
+  const rawExpenses = useExpenses(shopId, user?.id) as Expense[] | undefined
+  const outboxEntries = useOutbox(user?.id, shopId) || []
 
   const products = rawProducts || []
   const batches = rawBatches || []
   const sales = rawSales || []
   const credits = rawCredits || []
+  const supplierDues = rawSupplierDues || []
+  const expenses = rawExpenses || []
 
   // Backend Integration State (Stage 4.9 + Phase 2 Authoritative SQLite Sync)
   const outletId = getAuditedOutletId(shopId)
@@ -126,7 +126,14 @@ export default function Dashboard() {
       setBackendTrend(trendRes)
       setBackendInventorySample(invRes?.items || null)
       setBackendReorders(reorderRes?.items || null)
+      if (user?.id && isOnline && api.getAuthToken()) {
+        hydrateOutletLedgerFromServer(user.id, outletId).catch(() => {})
+      }
     } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSession('সেশন মেয়াদোত্তীর্ণ হয়েছে, অনুগ্রহ করে পুনরায় লগইন করুন।')
+        return
+      }
       console.warn('Dashboard summary backend fetch failed, using local fallback:', err)
       setSummaryError(err.message || 'Backend unreachable')
       setBackendSummary(null)
@@ -136,7 +143,7 @@ export default function Dashboard() {
     } finally {
       setSummaryLoading(false)
     }
-  }, [outletId])
+  }, [outletId, user?.id, isOnline, invalidateSession])
 
   useEffect(() => {
     fetchDashboardSummary()
@@ -185,12 +192,34 @@ export default function Dashboard() {
   const greeting = (t.dashboard.greeting as any)[timeOfDay] || (lang === 'bn' ? 'শুভ দিন' : 'Welcome')
   const todayFormatted = format(new Date(), 'EEEE, d MMMM yyyy')
 
-  // Total Unpaid Credit
+  // Hybrid ledger breakdowns (verified SQLite + user-scoped Dexie PENDING deltas)
+  const creditHybrid = useMemo(
+    () => computeHybridCreditBreakdown(credits, outboxEntries),
+    [credits, outboxEntries]
+  )
+  const supplierHybrid = useMemo(
+    () => computeHybridSupplierDueBreakdown(supplierDues, outboxEntries),
+    [supplierDues, outboxEntries]
+  )
+  const expenseHybrid = useMemo(
+    () => computeHybridExpenseBreakdown(expenses, outboxEntries),
+    [expenses, outboxEntries]
+  )
+
+  // Total Unpaid Credit (verified backend ledger + pending local delta)
   const totalCreditUnpaid = useMemo(() => {
-    return credits
-      .filter((c) => !c.deleted && !c.isPaid)
-      .reduce((sum, c) => sum + (c.amount - (c.paidAmount || 0)), 0)
-  }, [credits])
+    if (backendSummary && backendSummary.customer_dues_total_bdt !== undefined) {
+      return Math.max(0, Math.round(backendSummary.customer_dues_total_bdt + creditHybrid.pendingDeltaBdt))
+    }
+    return Math.round(creditHybrid.estimatedTotalBdt)
+  }, [backendSummary, creditHybrid])
+
+  const totalSupplierUnpaid = useMemo(() => {
+    if (backendSummary && backendSummary.supplier_dues_total_bdt !== undefined) {
+      return Math.max(0, Math.round(backendSummary.supplier_dues_total_bdt + supplierHybrid.pendingDeltaBdt))
+    }
+    return Math.round(supplierHybrid.estimatedTotalBdt)
+  }, [backendSummary, supplierHybrid])
 
   // Expiry risk analysis for all batches
   const batchesWithRisk = useMemo<BatchWithRisk[]>(() => {
@@ -297,13 +326,32 @@ export default function Dashboard() {
     ? backendSummary.batches_expiring_7d
     : expiryStats.highRiskBatches
 
-  // Expenses, Cash Received, and Gross Profit derived from real backend ledger when available
+  // Expenses, Cash Received, and Gross Profit derived strictly from real backend ledger & real Dexie entries (zero fake multipliers)
   const displayedExpenses = useMemo(() => {
-    const sum = expenses.reduce((acc, e) => acc + e.amount, 0)
-    if (periodTab === 'today') return Math.round(sum / 30)
-    if (periodTab === 'week') return Math.round((sum / 30) * 7)
-    return sum
-  }, [expenses, periodTab])
+    if (backendSummary && backendSummary.expenses_period_bdt !== undefined) {
+      const base =
+        periodTab === 'month'
+          ? backendSummary.expenses_period_bdt
+          : periodTab === 'week'
+          ? (backendSummary.expenses_period_bdt / Math.max(backendSummary.reporting_period?.days || 30, 1)) * 7
+          : (backendSummary.expenses_period_bdt / Math.max(backendSummary.reporting_period?.days || 30, 1))
+      return Math.max(0, Math.round(base + expenseHybrid.pendingDeltaBdt))
+    }
+    const now = new Date()
+    const todayStr = format(now, 'yyyy-MM-dd')
+    const weekStart = startOfWeek(now, { weekStartsOn: 6 })
+    const monthStart = startOfMonth(now)
+    return Math.round(
+      expenses
+        .filter((e) => {
+          if (e.deleted) return false
+          if (periodTab === 'today') return e.date === todayStr
+          if (periodTab === 'week') return new Date(e.date) >= weekStart
+          return new Date(e.date) >= monthStart
+        })
+        .reduce((acc, e) => acc + Number(e.amount || 0), 0)
+    )
+  }, [backendSummary, expenses, expenseHybrid.pendingDeltaBdt, periodTab])
 
   const displayedCashReceived = useMemo(() => {
     if (backendSummary && backendSummary.cash_sales_bdt !== undefined) {
@@ -313,20 +361,43 @@ export default function Dashboard() {
         : 0
       return Math.round(salesTotal * ratio)
     }
-    return Math.round(salesTotal * 0.85)
-  }, [backendSummary, periodTab, salesTotal])
+    const now = new Date()
+    const todayStr = format(now, 'yyyy-MM-dd')
+    const weekStart = startOfWeek(now, { weekStartsOn: 6 })
+    const monthStart = startOfMonth(now)
+    return Math.round(
+      sales
+        .filter((s) => {
+          if (s.deleted) return false
+          const pm = (s.paymentMethod || '').toLowerCase()
+          if (pm && pm !== 'cash' && pm !== 'bkash' && pm !== 'nagad' && pm !== 'mobile') return false
+          if (periodTab === 'today') return s.soldAt?.startsWith(todayStr)
+          if (periodTab === 'week') return s.soldAt && new Date(s.soldAt) >= weekStart
+          return s.soldAt && new Date(s.soldAt) >= monthStart
+        })
+        .reduce((sum, s: any) => sum + Number(s.totalAmount ?? s.totalPrice ?? s.quantity * (s.pricePerUnit ?? s.unitPrice ?? 0)), 0)
+    )
+  }, [backendSummary, periodTab, salesTotal, sales])
 
   const displayedGrossProfit = useMemo(() => {
     if (backendSummary && backendSummary.gross_profit_bdt !== undefined) {
-      if (periodTab === 'month') return Math.max(0, Math.round(backendSummary.gross_profit_bdt) - displayedExpenses)
+      if (periodTab === 'month') return Math.round(backendSummary.gross_profit_bdt) - displayedExpenses
       const marginRatio = backendSummary.sales_revenue_bdt > 0
         ? backendSummary.gross_profit_bdt / backendSummary.sales_revenue_bdt
         : 0
-      return Math.max(0, Math.round(salesTotal * marginRatio) - displayedExpenses)
+      return Math.round(salesTotal * marginRatio) - displayedExpenses
     }
-    const margin = Math.round(salesTotal * 0.22)
-    return Math.max(0, margin - displayedExpenses)
-  }, [backendSummary, periodTab, salesTotal, displayedExpenses])
+    // Without backend COGS or known product cost prices, never fabricate a 22% profit margin
+    const prodMap = new Map(products.map((p) => [p.id, p]))
+    const localMargin = sales.reduce((sum, s: any) => {
+      if (s.deleted) return sum
+      const prod = prodMap.get(s.productId)
+      if (!prod || !prod.costPrice) return sum
+      const rev = Number(s.totalAmount ?? s.totalPrice ?? s.quantity * (s.pricePerUnit ?? 0))
+      return sum + (rev - prod.costPrice * (s.quantity || 0))
+    }, 0)
+    return Math.round(localMargin) - displayedExpenses
+  }, [backendSummary, periodTab, salesTotal, displayedExpenses, products, sales])
 
   // Sparkline data (last 7 daily totals from backend trend when available)
   const sparklineData = useMemo(() => {
@@ -366,7 +437,7 @@ export default function Dashboard() {
       .slice(0, 3)
   }, [products, batches, sales, currentShop])
 
-  // Key items for StockBar card (Live backend inventory first, Dexie fallback only when offline)
+  // Key items for StockBar card (Live backend inventory first, Dexie real products when offline — never fabricated staples)
   const stapleStock = useMemo(() => {
     if (backendInventorySample && backendInventorySample.length > 0) {
       return backendInventorySample.slice(0, 4).map((item) => ({
@@ -379,19 +450,20 @@ export default function Dashboard() {
       }))
     }
 
-    const getStock = (matchWord: string) => {
-      const matchProds = products.filter((p) => p.name.includes(matchWord))
-      const ids = new Set(matchProds.map((p) => p.id))
-      return batches
-        .filter((b) => ids.has(b.productId) && !b.deleted)
+    if (products.length === 0) return []
+    return products.slice(0, 4).map((p) => {
+      const current = batches
+        .filter((b) => b.productId === p.id && !b.deleted)
         .reduce((sum, b) => sum + (b.quantity ?? (b as any).currentQuantity ?? 0), 0)
-    }
-
-    return [
-      { name: 'মিনিকেট চাল', category: 'rice', current: getStock('চাল'), max: 100, threshold: 15, unit: 'কেজি' },
-      { name: 'মসুর ডাল', category: 'dal', current: getStock('ডাল'), max: 50, threshold: 15, unit: 'কেজি' },
-      { name: 'সয়াবিন তেল', category: 'oil', current: getStock('তেল'), max: 40, threshold: 15, unit: 'লিটার' },
-    ]
+      return {
+        name: getProductName(p, lang),
+        category: p.category,
+        current,
+        max: Math.max(50, current, 10),
+        threshold: p.lowStockThreshold || 5,
+        unit: p.unit,
+      }
+    })
   }, [backendInventorySample, products, batches, lang])
 
   // Today's 3 Key Tasks
@@ -462,7 +534,7 @@ export default function Dashboard() {
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-xl sm:text-2xl font-extrabold text-text">
-              {greeting}, {lang === 'bn' ? (currentShop?.name || '৯/এ, ধানমন্ডি') : (currentShop?.nameEn || currentShop?.name || '9/A, Dhanmondi')}!
+              {greeting}, {lang === 'bn' ? (currentShop?.name || 'আপনার দোকান') : (currentShop?.nameEn || currentShop?.name || 'Your Shop')}!
             </h1>
             <DemoBadge
               source={dataSource}
@@ -470,6 +542,11 @@ export default function Dashboard() {
               error={summaryError}
               onRetry={fetchDashboardSummary}
             />
+            {outboxEntries.filter((e) => e.status === 'PENDING' || !e.status).length > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-400/50">
+                ⏳ {toBengaliDigits(outboxEntries.filter((e) => e.status === 'PENDING' || !e.status).length)}টি পেন্ডিং সিঙ্ক
+              </span>
+            )}
           </div>
           <p className="text-xs sm:text-sm text-text-secondary mt-1 flex items-center gap-2 flex-wrap">
             <span>{todayFormatted}</span>
@@ -760,7 +837,7 @@ export default function Dashboard() {
           </div>
         </Card>
 
-        {/* মোট বাকি পাওনা (Customer Dues) */}
+        {/* মোট বাকি পাওনা (Customer Dues + Opening + Supplier Payables badge) */}
         <Card className="p-4 flex flex-col justify-between border-l-4 border-l-[#EF4444]">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase text-brand-brown/70 dark:text-brand-cream/70">
@@ -774,6 +851,11 @@ export default function Dashboard() {
             <span className="text-lg sm:text-xl font-black text-red-600 dark:text-rose-400">
               <AnimatedNumber value={totalCreditUnpaid} isCurrency />
             </span>
+            {totalSupplierUnpaid > 0 && (
+              <div className="text-[10px] text-brand-brown/65 dark:text-brand-cream/65 mt-0.5">
+                মহাজন দেনা: {formatBengaliCurrency(totalSupplierUnpaid)}
+              </div>
+            )}
           </div>
         </Card>
 
@@ -967,21 +1049,27 @@ export default function Dashboard() {
             </p>
 
             <div className="space-y-4">
-              {stapleStock.map((item, idx) => (
-                <div key={idx} className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-200/50">
-                  <div className="flex items-center gap-2.5 mb-1.5">
-                    <ProductIcon name={item.name} category={item.category} size={28} />
-                    <span className="text-xs font-bold text-brand-brown">{item.name}</span>
-                  </div>
-                  <StockBar
-                    current={item.current}
-                    max={item.max}
-                    threshold={(item as any).threshold || 15}
-                    unit={item.unit}
-                    showNumbers
-                  />
+              {stapleStock.length === 0 ? (
+                <div className="p-6 text-center rounded-xl bg-amber-50/40 dark:bg-black/20 border border-dashed border-amber-300/60 text-xs text-brand-brown/70 dark:text-brand-cream/70">
+                  এখনো কোনো পণ্য ইনভেন্টরিতে যুক্ত হয়নি। ইনভেন্টরি বা স্মার্ট স্টার্টার থেকে প্রথম পণ্য যোগ করুন।
                 </div>
-              ))}
+              ) : (
+                stapleStock.map((item, idx) => (
+                  <div key={idx} className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-200/50">
+                    <div className="flex items-center gap-2.5 mb-1.5">
+                      <ProductIcon name={item.name} category={item.category} size={28} />
+                      <span className="text-xs font-bold text-brand-brown">{item.name}</span>
+                    </div>
+                    <StockBar
+                      current={item.current}
+                      max={item.max}
+                      threshold={(item as any).threshold || 15}
+                      unit={item.unit}
+                      showNumbers
+                    />
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </Card>

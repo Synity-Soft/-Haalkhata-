@@ -24,6 +24,7 @@ import {
   Send,
 } from 'lucide-react'
 import { useLang } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useProducts, useBatches, useSales } from '@/db/hooks'
 import { calcPurchaseSuggestion } from '@/engines/purchase'
@@ -46,12 +47,13 @@ import type {
 
 export default function Purchase() {
   const { t, lang, formatNum, formatCurrency } = useLang()
+  const { user } = useAuth()
   const { currentShop, shops, selectShopId } = useShopContext()
 
-  const shopId = currentShop?.id || 'shop-student-01'
-  const rawProducts = useProducts(shopId) as Product[] | undefined
-  const rawBatches = useBatches(shopId) as Batch[] | undefined
-  const rawSales = useSales(shopId, 60)
+  const shopId = currentShop?.id || ''
+  const rawProducts = useProducts(shopId, user?.id) as Product[] | undefined
+  const rawBatches = useBatches(shopId, user?.id) as Batch[] | undefined
+  const rawSales = useSales(shopId, 60, user?.id)
 
   const products = rawProducts || []
   const batches = rawBatches || []

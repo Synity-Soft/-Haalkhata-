@@ -26,6 +26,7 @@ import {
 } from 'recharts'
 import { format, subDays } from 'date-fns'
 import { useLang } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/providers/ThemeProvider'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useProducts, useBatches, useSales } from '@/db/hooks'
@@ -33,7 +34,13 @@ import { calculateBatchRisk, calcExpiryStats } from '@/engines/expiry'
 import { Card, DemoBadge } from '@/components/ui'
 import { toBengaliDigits } from '@/lib/bn'
 import { AnimatedNumber, Sparkline } from '@/components/motion'
-import { api, getAuditedOutletId, type SalesTrendResponse } from '@/lib/api'
+import {
+  api,
+  getAuditedOutletId,
+  type SalesTrendResponse,
+  type OutletInventoryItem,
+  type ExpiryBatchItem,
+} from '@/lib/api'
 import type { Product, Batch, Sale, ProductCategory } from '@/types'
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -58,27 +65,32 @@ const RISK_COLORS: Record<string, string> = {
 
 export default function Reports() {
   const { t, lang, formatNum, formatCurrency } = useLang()
+  const { user, invalidateSession } = useAuth()
   const { currentShop } = useShopContext()
   const { isDark } = useTheme()
 
-  const shopId = currentShop?.id || 'shop-student-01'
-  const rawProducts = useProducts(shopId) as Product[] | undefined
-  const rawBatches = useBatches(shopId) as Batch[] | undefined
-  const rawSales = useSales(shopId, 30)
+  const shopId = currentShop?.id || ''
+  const rawProducts = useProducts(shopId, user?.id) as Product[] | undefined
+  const rawBatches = useBatches(shopId, user?.id) as Batch[] | undefined
+  const rawSales = useSales(shopId, 30, user?.id)
 
   const products = rawProducts || []
   const batches = rawBatches || []
   const sales = rawSales || []
 
-  // Backend Integration State (Stage 4.9)
+  // Backend Integration State (Stage 4.9 + Hybrid Authoritative Reports)
   const outletId = getAuditedOutletId(shopId)
   const [backendTrend, setBackendTrend] = useState<SalesTrendResponse | null>(null)
+  const [backendInventory, setBackendInventory] = useState<OutletInventoryItem[] | null>(null)
+  const [backendExpiryBatches, setBackendExpiryBatches] = useState<ExpiryBatchItem[] | null>(null)
   const [trendLoading, setTrendLoading] = useState(false)
   const [trendError, setTrendError] = useState<string | null>(null)
 
   const fetchSalesTrend = useCallback(async () => {
-    if (!outletId) {
+    if (!outletId || !api.getAuthToken()) {
       setBackendTrend(null)
+      setBackendInventory(null)
+      setBackendExpiryBatches(null)
       setTrendLoading(false)
       setTrendError(null)
       return
@@ -86,16 +98,30 @@ export default function Reports() {
     setTrendLoading(true)
     setTrendError(null)
     try {
-      const res = await api.salesTrend(outletId, { days: 30 })
-      setBackendTrend(res)
+      const [trendRes, invRes, expRes] = await Promise.all([
+        api.salesTrend(outletId, { days: 30 }),
+        api.outletInventory(outletId, { include_out_of_stock: true, limit: 200 }).catch(() => null),
+        api.expiryBatches(outletId).catch(() => null),
+      ])
+      setBackendTrend(trendRes)
+      setBackendInventory(invRes?.items || null)
+      setBackendExpiryBatches(
+        expRes ? [...(expRes.upcoming_batches || []), ...(expRes.expired_batches || [])] : null
+      )
     } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSession('সেশন মেয়াদোত্তীর্ণ হয়েছে, অনুগ্রহ করে পুনরায় লগইন করুন।')
+        return
+      }
       console.warn('Reports sales trend fetch failed, using local fallback:', err)
       setTrendError(err.message || 'Backend unreachable')
       setBackendTrend(null)
+      setBackendInventory(null)
+      setBackendExpiryBatches(null)
     } finally {
       setTrendLoading(false)
     }
-  }, [outletId])
+  }, [outletId, invalidateSession])
 
   useEffect(() => {
     fetchSalesTrend()
@@ -143,14 +169,23 @@ export default function Reports() {
     ? backendTrend.total_revenue_bdt
     : salesTrendData.reduce((acc, s) => acc + s.total, 0)
 
-  // 2. Inventory Distribution by Category
+  // 2. Inventory Distribution by Category (Backend first, user-scoped Dexie offline)
   const categoryData = useMemo(() => {
     const map = new Map<string, number>()
-    for (const p of products) {
-      const pBatches = batches.filter((b) => b.productId === p.id && !b.deleted)
-      const totalStock = pBatches.reduce((acc, b) => acc + b.quantity, 0)
-      const current = map.get(p.category) || 0
-      map.set(p.category, current + totalStock)
+    if (backendInventory !== null) {
+      for (const item of backendInventory) {
+        if (item.available_quantity <= 0) continue
+        const current = map.get(item.category) || 0
+        map.set(item.category, current + item.available_quantity)
+      }
+    } else {
+      for (const p of products) {
+        const pBatches = batches.filter((b) => b.productId === p.id && !b.deleted)
+        const totalStock = pBatches.reduce((acc, b) => acc + b.quantity, 0)
+        if (totalStock <= 0) continue
+        const current = map.get(p.category) || 0
+        map.set(p.category, current + totalStock)
+      }
     }
 
     return Array.from(map.entries()).map(([cat, value]) => ({
@@ -158,10 +193,20 @@ export default function Reports() {
       category: cat,
       value,
     }))
-  }, [products, batches, t])
+  }, [backendInventory, products, batches, t])
 
-  // 3. Low Stock Items (top 5 with lowest stock)
+  // 3. Low Stock Items (top 6 with lowest stock)
   const lowStockData = useMemo(() => {
+    if (backendInventory !== null) {
+      return backendInventory
+        .filter((item) => item.available_quantity <= Math.max(item.reorder_point || 5, 10))
+        .sort((a, b) => a.available_quantity - b.available_quantity)
+        .slice(0, 6)
+        .map((item) => ({
+          name: lang === 'bn' ? item.product_name_bn || item.product_name : item.product_name,
+          stock: item.available_quantity,
+        }))
+    }
     return products
       .map((p) => {
         const pBatches = batches.filter((b) => b.productId === p.id && !b.deleted)
@@ -171,7 +216,7 @@ export default function Reports() {
       .filter((p) => p.stock <= 15)
       .sort((a, b) => a.stock - b.stock)
       .slice(0, 6)
-  }, [products, batches])
+  }, [backendInventory, products, batches, lang])
 
   // 4. Expiry Risk Breakdown
   const batchesWithRisk = useMemo(() => {
@@ -195,12 +240,45 @@ export default function Reports() {
       })
   }, [products, batches, sales])
 
-  const expiryStats = useMemo(() => calcExpiryStats(batchesWithRisk), [batchesWithRisk])
+  const localExpiryStats = useMemo(() => calcExpiryStats(batchesWithRisk), [batchesWithRisk])
+
+  const expiryStats = useMemo(() => {
+    if (backendExpiryBatches !== null) {
+      let estimatedLoss = 0
+      let highRiskBatches = 0
+      for (const b of backendExpiryBatches) {
+        if (b.remaining_quantity <= 0) continue
+        if (b.status === 'expired' || b.days_remaining <= 3) {
+          estimatedLoss += Number(b.total_cost_exposure_bdt || 0)
+          highRiskBatches += 1
+        }
+      }
+      return { ...localExpiryStats, estimatedLoss: Math.round(estimatedLoss), highRiskBatches }
+    }
+    return localExpiryStats
+  }, [backendExpiryBatches, localExpiryStats])
 
   const riskDistributionData = useMemo(() => {
     const counts: Record<string, number> = { expired: 0, high: 0, medium: 0, low: 0, safe: 0 }
-    for (const b of batchesWithRisk) {
-      counts[b.risk] = (counts[b.risk] || 0) + 1
+    if (backendExpiryBatches !== null) {
+      for (const b of backendExpiryBatches) {
+        if (b.remaining_quantity <= 0) continue
+        const rk =
+          b.status === 'expired' || b.days_remaining < 0
+            ? 'expired'
+            : b.days_remaining <= 3
+            ? 'high'
+            : b.days_remaining <= 7
+            ? 'medium'
+            : b.days_remaining <= 15
+            ? 'low'
+            : 'safe'
+        counts[rk] = (counts[rk] || 0) + 1
+      }
+    } else {
+      for (const b of batchesWithRisk) {
+        counts[b.risk] = (counts[b.risk] || 0) + 1
+      }
     }
 
     return [
@@ -210,7 +288,7 @@ export default function Reports() {
       { name: t.expiry.lowRisk, key: 'low', count: counts.low },
       { name: t.expiry.safe, key: 'safe', count: counts.safe },
     ]
-  }, [batchesWithRisk, t])
+  }, [backendExpiryBatches, batchesWithRisk, t])
 
   // Axis stroke & Tooltip styles depending on dark mode
   const axisColor = isDark ? '#A0785A' : '#7D5A38'

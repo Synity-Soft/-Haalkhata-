@@ -618,7 +618,7 @@ export default function Assistant() {
           }
 
           const modeBadge =
-            response.provider === 'gemini' || response.provider === 'gemini_mcp'
+            response.provider === 'gemini_live'
               ? '*(✨ মোড: জেমিনি এআই + সেন্ট্রাল এমসিপি)*'
               : '*(⚙️ মোড: ডিটারমিনিস্টিক সেন্ট্রাল এমসিপি — Gemini কনফিগার/সক্রিয় নয় বা ফলব্যাক)*'
 

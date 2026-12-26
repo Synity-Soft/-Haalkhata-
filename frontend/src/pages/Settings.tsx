@@ -18,32 +18,50 @@ import {
   Zap,
 } from 'lucide-react'
 import { useLang, type Language } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/providers/ThemeProvider'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { useOutbox } from '@/db/hooks'
 import { usePerfTier } from '@/lib/perf'
-import { api } from '@/lib/api'
+import { api, getAuditedOutletId } from '@/lib/api'
+import {
+  syncPendingOutbox,
+  hydrateOutletLedgerFromServer,
+  getLastSyncAtForUser,
+  setLastSyncAtForUser,
+} from '@/lib/sync'
 import { Card, Button, Badge, DemoBadge } from '@/components/ui'
-import { db } from '@/db/schema'
 
 export default function Settings() {
   const { t, lang, setLang, formatNum } = useLang()
+  const { user } = useAuth()
   const { theme, setTheme } = useTheme()
   const { tier, preference, setPreference, fps } = usePerfTier()
   const { currentShop, shops, selectShopId, isSyncing, setIsSyncing, lastSyncAt, setLastSyncAt } =
     useShopContext()
   const isOnline = useOnlineStatus()
-  const outboxEntries = useOutbox() || []
+  const shopId = currentShop?.id || ''
+  const outletId = getAuditedOutletId(shopId)
+  const outboxEntries = useOutbox(user?.id, shopId) || []
 
   const [syncMessage, setSyncMessage] = useState<string | null>(null)
   const [syncStatusType, setSyncStatusType] = useState<'success' | 'error' | null>(null)
 
-  // Push Sync handler
+  // Push Sync handler (user- and outlet-scoped idempotent outbox sync)
   const handlePushSync = async () => {
     if (!isOnline) {
       setSyncMessage(
         lang === 'bn' ? 'ইন্টারনেট সংযোগ নেই। অনলাইন হলে পুনরায় চেষ্টা করুন।' : 'No internet connection.'
+      )
+      setSyncStatusType('error')
+      return
+    }
+    if (!user?.id || !outletId || !api.getAuthToken()) {
+      setSyncMessage(
+        lang === 'bn'
+          ? 'সিঙ্ক করতে বৈধ অনলাইন লগইন সেশন এবং শাখা প্রয়োজন।'
+          : 'Authenticated online session and active outlet required to sync.'
       )
       setSyncStatusType('error')
       return
@@ -54,33 +72,33 @@ export default function Settings() {
       setSyncMessage(lang === 'bn' ? 'সার্ভারে পরিবর্তন পাঠানো হচ্ছে...' : 'Pushing changes to server...')
       setSyncStatusType(null)
 
-      const entries = await db.outbox.toArray()
-      if (entries.length === 0) {
-        setSyncMessage(lang === 'bn' ? 'পাঠানোর মতো কোনো পরিবর্তন নেই।' : 'No local changes pending.')
-        setSyncStatusType('success')
-        setIsSyncing(false)
-        return
-      }
-
-      await api.syncPush(entries)
-      // Clear outbox after successful push
-      await db.outbox.clear()
-
-      const now = new Date()
+      const res = await syncPendingOutbox(user.id, outletId)
+      const now = getLastSyncAtForUser(user.id) || new Date()
+      setLastSyncAtForUser(user.id, now)
       setLastSyncAt(now)
-      localStorage.setItem('hb-last-sync', now.toISOString())
+      window.dispatchEvent(new Event('haalkhata:data-updated'))
 
-      setSyncMessage(
-        lang === 'bn'
-          ? `সফলভাবে ${formatNum(entries.length)} টি পরিবর্তন সিঙ্ক হয়েছে!`
-          : `Successfully pushed ${entries.length} changes!`
-      )
-      setSyncStatusType('success')
+      if (res.conflictCount > 0 || res.failedCount > 0) {
+        setSyncMessage(
+          lang === 'bn'
+            ? `সিঙ্ক সম্পন্ন: ${formatNum(res.syncedCount)}টি সফল, ${formatNum(res.conflictCount)}টি কনফ্লিক্ট, ${formatNum(res.failedCount)}টি ব্যর্থ।`
+            : `Sync finished: ${res.syncedCount} synced, ${res.conflictCount} conflicts, ${res.failedCount} failed.`
+        )
+        setSyncStatusType('error')
+      } else if (res.syncedCount === 0) {
+        setSyncMessage(lang === 'bn' ? 'পাঠানোর মতো কোনো পরিবর্তন নেই; সার্ভার ডেটা রিফ্রেশ হয়েছে।' : 'No local changes pending; refreshed from server.')
+        setSyncStatusType('success')
+      } else {
+        setSyncMessage(
+          lang === 'bn'
+            ? `সফলভাবে ${formatNum(res.syncedCount)} টি পরিবর্তন সিঙ্ক হয়েছে!`
+            : `Successfully synced ${res.syncedCount} changes!`
+        )
+        setSyncStatusType('success')
+      }
     } catch (err: any) {
       setSyncMessage(
-        lang === 'bn'
-          ? 'সিঙ্ক ব্যর্থ হয়েছে: সার্ভারে সংযোগ করা সম্ভব হয়নি।'
-          : `Sync failed: Could not reach backend.`
+        err?.detail || err?.message || (lang === 'bn' ? 'সিঙ্ক ব্যর্থ হয়েছে।' : 'Sync failed.')
       )
       setSyncStatusType('error')
     } finally {
@@ -88,11 +106,18 @@ export default function Settings() {
     }
   }
 
-  // Pull Sync handler
+  // Pull Sync handler (hydrates authoritative ledger for active (userId, outletId))
   const handlePullSync = async () => {
     if (!isOnline) {
+      setSyncMessage(lang === 'bn' ? 'ইন্টারনেট সংযোগ নেই।' : 'No internet connection.')
+      setSyncStatusType('error')
+      return
+    }
+    if (!user?.id || !outletId || !api.getAuthToken()) {
       setSyncMessage(
-        lang === 'bn' ? 'ইন্টারনেট সংযোগ নেই।' : 'No internet connection.'
+        lang === 'bn'
+          ? 'সার্ভার থেকে ডেটা আনতে বৈধ অনলাইন লগইন সেশন প্রয়োজন।'
+          : 'Authenticated online session required to pull data.'
       )
       setSyncStatusType('error')
       return
@@ -103,24 +128,21 @@ export default function Settings() {
       setSyncMessage(lang === 'bn' ? 'সার্ভার থেকে ডেটা নেওয়া হচ্ছে...' : 'Pulling data from server...')
       setSyncStatusType(null)
 
-      const since = lastSyncAt ? lastSyncAt.toISOString() : '2020-01-01T00:00:00Z'
-      const res = await api.syncPull(since)
-
-      const now = new Date()
+      const res = await hydrateOutletLedgerFromServer(user.id, outletId)
+      const now = getLastSyncAtForUser(user.id) || new Date()
+      setLastSyncAtForUser(user.id, now)
       setLastSyncAt(now)
-      localStorage.setItem('hb-last-sync', now.toISOString())
+      window.dispatchEvent(new Event('haalkhata:data-updated'))
 
       setSyncMessage(
         lang === 'bn'
-          ? `সার্ভার আপডেট সম্পন্ন। সার্ভার সময়: ${res.serverTime || 'OK'}`
-          : `Pull complete. Server time: ${res.serverTime || 'OK'}`
+          ? `সার্ভার থেকে ${formatNum(res.credits.length)}টি কাস্টমার বাকি, ${formatNum(res.supplierDues.length)}টি মহাজন দেনা এবং ${formatNum(res.expenses.length)}টি খরচ সিঙ্ক হয়েছে।`
+          : `Pulled ${res.credits.length} credits, ${res.supplierDues.length} supplier dues, and ${res.expenses.length} expenses.`
       )
       setSyncStatusType('success')
     } catch (err: any) {
       setSyncMessage(
-        lang === 'bn'
-          ? 'সার্ভার থেকে ডেটা টানতে ব্যর্থ হয়েছে (সার্ভার অফলাইন থাকতে পারে)।'
-          : 'Failed to pull from server (API might be offline).'
+        err?.detail || err?.message || (lang === 'bn' ? 'সার্ভার থেকে ডেটা টানতে ব্যর্থ হয়েছে।' : 'Failed to pull from server.')
       )
       setSyncStatusType('error')
     } finally {
@@ -337,7 +359,7 @@ export default function Settings() {
                   {lang === 'bn' ? 'অবস্থান:' : 'Location:'}
                 </span>
                 <span className="text-brand-brown dark:text-brand-cream">
-                  {currentShop.location || (currentShop as any).address || 'ঢাকা, বাংলাদেশ'}
+                  {currentShop.location || currentShop.address || currentShop.area || (lang === 'bn' ? 'নির্ধারিত নয়' : 'Not specified')}
                 </span>
               </div>
             </div>

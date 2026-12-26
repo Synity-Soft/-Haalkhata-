@@ -23,7 +23,7 @@ import { useLang } from '@/i18n'
 import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
-import { addSale, addCredit, addExpense } from '@/db/mutations'
+import { addSale, addCredit, addExpenseOffline } from '@/db/mutations'
 import { api, getAuditedOutletId } from '@/lib/api'
 import { Card, Button, Badge, Modal } from '@/components/ui'
 import { showSaveToast } from '@/components/motion'
@@ -167,17 +167,15 @@ export function VoiceBookkeepingModal({ isOpen, onClose }: VoiceBookkeepingModal
 
     // 1. If cash sales recorded, enqueue/save sale record scoped to user & outlet
     if (editCash > 0) {
-      await addSale(
-        {
-          shopId,
-          quantity: 1,
-          pricePerUnit: editCash,
-          soldAt: now,
-          paymentMethod: 'cash',
-          totalAmount: editCash,
-        },
-        user.id
-      )
+      await addSale({
+        shopId,
+        userId: user.id,
+        quantity: 1,
+        pricePerUnit: editCash,
+        soldAt: now,
+        paymentMethod: 'cash',
+        totalAmount: editCash,
+      })
     }
 
     // 2. If customer credit recorded, persist to backend when online or enqueue to user-scoped Dexie outbox
@@ -186,37 +184,33 @@ export function VoiceBookkeepingModal({ isOpen, onClose }: VoiceBookkeepingModal
       const desc = `ভয়েস খতিয়ান: ${transcript.slice(0, 60)}`
       if (hasBackendSession && outletId) {
         try {
-          await api.createOutletCredit(outletId, {
+          await api.createCredit(outletId, {
             customer_name: custName,
             amount_bdt: editCredit,
             description: desc,
             idempotency_key: `voice-cred-${Date.now()}`,
           })
         } catch {
-          await addCredit(
-            {
-              shopId,
-              customerName: custName,
-              amount: editCredit,
-              description: desc,
-              isPaid: false,
-              createdAt: now,
-            },
-            user.id
-          )
-        }
-      } else {
-        await addCredit(
-          {
+          await addCredit({
             shopId,
+            userId: user.id,
             customerName: custName,
             amount: editCredit,
             description: desc,
-            isPaid: false,
+            isPaid: 0,
             createdAt: now,
-          },
-          user.id
-        )
+          })
+        }
+      } else {
+        await addCredit({
+          shopId,
+          userId: user.id,
+          customerName: custName,
+          amount: editCredit,
+          description: desc,
+          isPaid: 0,
+          createdAt: now,
+        })
       }
     }
 
@@ -226,7 +220,7 @@ export function VoiceBookkeepingModal({ isOpen, onClose }: VoiceBookkeepingModal
       const expDate = now.slice(0, 10)
       if (hasBackendSession && outletId) {
         try {
-          await api.createOutletExpense(outletId, {
+          await api.createExpense(outletId, {
             category: 'other',
             title: expTitle,
             amount_bdt: editExpense,
@@ -234,30 +228,30 @@ export function VoiceBookkeepingModal({ isOpen, onClose }: VoiceBookkeepingModal
             idempotency_key: `voice-exp-${Date.now()}`,
           })
         } catch {
-          await addExpense(
-            {
-              shopId,
-              title: expTitle,
-              category: 'other',
-              amount: editExpense,
-              date: expDate,
-              createdAt: now,
-            },
-            user.id
-          )
-        }
-      } else {
-        await addExpense(
-          {
+          await addExpenseOffline({
             shopId,
+            userId: user.id,
             title: expTitle,
             category: 'other',
             amount: editExpense,
             date: expDate,
             createdAt: now,
-          },
-          user.id
-        )
+            updatedAt: now,
+            deleted: 0,
+          })
+        }
+      } else {
+        await addExpenseOffline({
+          shopId,
+          userId: user.id,
+          title: expTitle,
+          category: 'other',
+          amount: editExpense,
+          date: expDate,
+          createdAt: now,
+          updatedAt: now,
+          deleted: 0,
+        })
       }
     }
 

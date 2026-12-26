@@ -8,22 +8,11 @@ describe('Authentication & Registration logic', () => {
     expect(isValid).toBe(false)
   })
 
-  it('verifies demo credentials for Haalkhata ERP', () => {
-    const demoAccounts = [
-      { username: 'owner', password: 'password123' },
-      { username: 'admin', password: 'password123' },
-      { username: 'admin', password: 'admin123' },
-    ]
-
-    const testLogin = (u: string, p: string) =>
-      demoAccounts.some(
-        (acc) => acc.username.toLowerCase() === u.toLowerCase() && acc.password === p
-      )
-
-    expect(testLogin('admin', 'admin123')).toBe(true)
-    expect(testLogin('admin', 'password123')).toBe(true)
-    expect(testLogin('owner', 'password123')).toBe(true)
-    expect(testLogin('admin', 'wrongpass')).toBe(false)
+  it('fails closed on empty credentials and avoids client-side demo password acceptance', () => {
+    const validateCredentials = (u: string, p: string) => Boolean(u.trim() && p.trim() && p.length >= 6)
+    expect(validateCredentials('', '')).toBe(false)
+    expect(validateCredentials('newshop', '123')).toBe(false)
+    expect(validateCredentials('newshop', 'securePass99')).toBe(true)
   })
 
   it('registers a new user and checks for duplicate usernames', () => {

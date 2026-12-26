@@ -17,6 +17,7 @@ import {
   Tag,
 } from 'lucide-react'
 import { useLang } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useProducts, useBatches } from '@/db/hooks'
 import { addProduct, updateProduct, deleteProduct, addBatch, deleteBatch } from '@/db/mutations'
@@ -29,11 +30,12 @@ import type { Product, Batch, ProductCategory } from '@/types'
 
 export default function Inventory() {
   const { t, lang, formatNum, formatCurrency } = useLang()
+  const { user, invalidateSession } = useAuth()
   const { currentShop } = useShopContext()
 
-  const shopId = currentShop?.id || 'shop-student-01'
-  const rawProducts = useProducts(shopId) as Product[] | undefined
-  const rawBatches = useBatches(shopId) as Batch[] | undefined
+  const shopId = currentShop?.id || ''
+  const rawProducts = useProducts(shopId, user?.id) as Product[] | undefined
+  const rawBatches = useBatches(shopId, user?.id) as Batch[] | undefined
 
   const products = rawProducts || []
   const batches = rawBatches || []
@@ -61,6 +63,10 @@ export default function Inventory() {
       setBackendItems(res.items)
       setBackendTotal(res.total_matching_products)
     } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSession('সেশন মেয়াদোত্তীর্ণ হয়েছে, অনুগ্রহ করে পুনরায় লগইন করুন।')
+        return
+      }
       console.warn('Inventory backend fetch failed, using local fallback:', err)
       setInventoryError(err.message || 'Backend unreachable')
       setBackendItems(null)
@@ -68,7 +74,7 @@ export default function Inventory() {
     } finally {
       setInventoryLoading(false)
     }
-  }, [outletId])
+  }, [outletId, invalidateSession])
 
   useEffect(() => {
     fetchInventory()
@@ -270,6 +276,7 @@ export default function Inventory() {
         } else {
           const newProdId = await addProduct({
             shopId,
+            userId: user?.id,
             name: formName.trim(),
             category: formCategory,
             costPrice: Number(formCostPrice),
@@ -281,6 +288,7 @@ export default function Inventory() {
             await addBatch({
               productId: newProdId,
               shopId,
+              userId: user?.id,
               quantity: Number(formInitialBatchQty),
               expiryDate: formInitialExpiry,
               addedAt: new Date().toISOString(),
@@ -327,6 +335,7 @@ export default function Inventory() {
         await addBatch({
           productId: targetProductId,
           shopId,
+          userId: user?.id,
           quantity: Number(batchQty),
           expiryDate: batchExpiry,
           addedAt: new Date().toISOString(),

@@ -1,5 +1,5 @@
 // Smart discount suggestions — helps clear stock before expiry (never for expired products)
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Tag,
@@ -12,31 +12,108 @@ import {
   Clock,
 } from 'lucide-react'
 import { useLang } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
+import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { useProducts, useBatches, useSales } from '@/db/hooks'
 import { calculateBatchRisk } from '@/engines/expiry'
 import { suggestDiscount } from '@/engines/discount'
+import { api, getAuditedOutletId, type ExpiryBatchItem } from '@/lib/api'
 import { Card, Badge, DemoBadge, EmptyState } from '@/components/ui'
 import { getRiskBadgeColor, getProductName } from '@/lib/utils'
 import type { DiscountSuggestion, Product, Batch } from '@/types'
 
 export default function Discounts() {
   const { t, lang, formatNum, formatCurrency } = useLang()
+  const { user } = useAuth()
   const { currentShop } = useShopContext()
+  const isOnline = useOnlineStatus()
 
-  const shopId = currentShop?.id || 'shop-student-01'
-  const rawProducts = useProducts(shopId) as Product[] | undefined
-  const rawBatches = useBatches(shopId) as Batch[] | undefined
-  const rawSales = useSales(shopId, 30)
+  const shopId = currentShop?.id || ''
+  const outletId = getAuditedOutletId(shopId)
+  const isBackendAuth = Boolean(isOnline && outletId && api.getAuthToken())
+  const rawProducts = useProducts(shopId, user?.id) as Product[] | undefined
+  const rawBatches = useBatches(shopId, user?.id) as Batch[] | undefined
+  const rawSales = useSales(shopId, 30, user?.id)
 
   const products = rawProducts || []
   const batches = rawBatches || []
   const sales = rawSales || []
 
+  const [backendBatches, setBackendBatches] = useState<ExpiryBatchItem[] | null>(null)
   const [selectedRisk, setSelectedRisk] = useState<'all' | 'high' | 'medium' | 'low'>('all')
 
-  // Calculate discount suggestions
+  const fetchBackendBatches = useCallback(async () => {
+    if (!outletId || !api.getAuthToken()) {
+      setBackendBatches(null)
+      return
+    }
+    try {
+      const res = await api.expiryBatches(outletId)
+      setBackendBatches([...(res.upcoming_batches || []), ...(res.expired_batches || [])])
+    } catch {
+      setBackendBatches(null)
+    }
+  }, [outletId])
+
+  useEffect(() => {
+    if (isOnline && outletId && api.getAuthToken()) {
+      fetchBackendBatches()
+    } else {
+      setBackendBatches(null)
+    }
+  }, [isOnline, outletId, fetchBackendBatches])
+
+  // Calculate discount suggestions (authoritative backend expiry batches when online, user-scoped Dexie offline)
   const discountSuggestions = useMemo<DiscountSuggestion[]>(() => {
+    if (isBackendAuth && backendBatches !== null) {
+      const suggestions: DiscountSuggestion[] = []
+      for (const b of backendBatches) {
+        if (b.days_remaining <= 0 || b.status === 'expired' || b.remaining_quantity <= 0) continue
+        const pseudoProduct: Product = {
+          id: b.product_id,
+          shopId,
+          name: lang === 'bn' ? b.product_name_bn || b.product_name : b.product_name,
+          category: (b.category as Product['category']) || 'other',
+          costPrice: b.unit_cost_bdt || 0,
+          sellingPrice: b.selling_price_bdt || b.unit_cost_bdt || 0,
+          unit: b.unit || 'unit',
+          updatedAt: new Date().toISOString(),
+          deleted: 0,
+        }
+        const riskVal: DiscountSuggestion['risk'] =
+          b.days_remaining <= 3 ? 'high' : b.days_remaining <= 7 ? 'medium' : 'low'
+        const batchWithRisk = {
+          id: b.batch_id,
+          shopId,
+          productId: b.product_id,
+          quantity: b.remaining_quantity,
+          currentQuantity: b.remaining_quantity,
+          expiryDate: b.expiry_date,
+          receivedAt: b.batch_received_date || b.expiry_date,
+          daysRemaining: b.days_remaining,
+          risk: riskVal,
+          remainingQty: b.remaining_quantity,
+          estimatedValueAtRisk: b.total_cost_exposure_bdt,
+          productName: pseudoProduct.name,
+          productCategory: pseudoProduct.category,
+          expectedSalesBefore: 0,
+          expectedUnsold: b.remaining_quantity,
+          potentialLoss: b.total_cost_exposure_bdt,
+          unit: b.unit,
+          updatedAt: new Date().toISOString(),
+          deleted: 0 as const,
+        }
+        const suggestion = suggestDiscount({
+          batchWithRisk,
+          product: pseudoProduct,
+          recentDailySales: 0,
+        })
+        if (suggestion) suggestions.push(suggestion)
+      }
+      return suggestions
+    }
+
     if (!products.length || !batches.length) return []
     const prodMap = new Map(products.map((p) => [p.id, p]))
     const suggestions: DiscountSuggestion[] = []

@@ -2,8 +2,9 @@ import { useState, useEffect, useCallback } from 'react'
 import { Drawer } from 'vaul'
 import { ShoppingBag, Plus, Minus, Check, X, Sparkles, Search, AlertCircle } from 'lucide-react'
 import { useShopContext } from '@/hooks/useShopContext'
+import { useAuth } from '@/context/AuthContext'
 import { useProducts, useBatches } from '@/db/hooks'
-import { db } from '@/db/schema'
+import { addSale } from '@/db/mutations'
 import { api, getAuditedOutletId, type OutletInventoryItem } from '@/lib/api'
 import { ProductIcon } from '@/components/ui'
 import { CoinDrop, notifySave, triggerHaptic } from '@/components/motion'
@@ -34,10 +35,12 @@ interface DisplayProduct {
 }
 
 export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
+  const { user } = useAuth()
   const { currentShop } = useShopContext()
-  const localProducts = useProducts(currentShop?.id || '') || []
-  const localBatches = useBatches(currentShop?.id || '') || []
-  const auditedOutletId = currentShop?.id ? getAuditedOutletId(currentShop.id) : null
+  const shopId = currentShop?.id || ''
+  const localProducts = useProducts(shopId, user?.id) || []
+  const localBatches = useBatches(shopId, user?.id) || []
+  const auditedOutletId = shopId ? getAuditedOutletId(shopId) : null
   const isBackendAuth = Boolean(auditedOutletId && api.getAuthToken())
 
   const [backendProducts, setBackendProducts] = useState<OutletInventoryItem[]>([])
@@ -201,24 +204,22 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
             (b) => b.productId === item.productId && (b.quantity ?? (b as any).currentQuantity ?? 0) > 0
           )
 
-          await db.sales.add({
-            id: `sale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            shopId: currentShop?.id || 'shop-student-01',
+          await addSale({
+            shopId,
+            userId: user?.id,
             productId: item.productId,
             batchId: matchingBatch?.id || 'batch-default',
             quantity: item.quantity,
             pricePerUnit: item.price,
-            unitPrice: item.price,
             totalAmount: item.price * item.quantity,
-            totalPrice: item.price * item.quantity,
             soldAt: now,
-            updatedAt: now,
-            deleted: 0,
-          } as any)
+            paymentMethod: paymentMethod.toLowerCase(),
+          })
 
           if (matchingBatch) {
             const curQty = matchingBatch.quantity ?? (matchingBatch as any).currentQuantity ?? 0
             const newQty = Math.max(curQty - item.quantity, 0)
+            const { db } = await import('@/db/schema')
             await db.batches.update(matchingBatch.id, {
               quantity: newQty,
               updatedAt: now,

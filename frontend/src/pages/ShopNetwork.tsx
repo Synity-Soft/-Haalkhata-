@@ -193,10 +193,10 @@ export default function ShopNetwork() {
             <div className="flex items-center gap-2">
               <Store className="w-5 h-5 text-brand-orange" />
               <h2 className="text-base font-bold text-brand-brown dark:text-brand-cream">
-                {currentShop?.zoneName || currentShop?.areaName
+                {currentShop?.area || currentShop?.location
                   ? lang === 'bn'
-                    ? `এলাকা: ${currentShop.areaName || currentShop.zoneName}`
-                    : `Zone: ${currentShop.areaName || currentShop.zoneName}`
+                    ? `এলাকা: ${currentShop.area || currentShop.location}`
+                    : `Zone: ${currentShop.area || currentShop.location}`
                   : lang === 'bn'
                   ? 'এলাকাভিত্তিক রিটেল নেটওয়ার্ক'
                   : 'Local Retail Cluster'}

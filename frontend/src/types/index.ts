@@ -14,6 +14,9 @@ export type ProductCategory =
 export type ExpiryRisk = 'expired' | 'high' | 'medium' | 'low' | 'safe'
 export type ExpiryTier = 'EXPIRED' | 'EXPIRING_TODAY' | 'NEAR_EXPIRY' | 'SAFE'
 
+export type SyncStatus = 'SYNCED' | 'PENDING' | 'FAILED' | 'CONFLICT'
+export type SessionMode = 'online_verified' | 'offline_cached' | 'reauth_required' | 'unauthenticated'
+
 export type ShopkeeperType = 'existing' | 'new'
 export type OnboardingStatus = 'pending_existing_stock' | 'pending_starter_kit' | 'completed'
 
@@ -31,6 +34,7 @@ export interface AuthBranch {
   business_size?: string
   has_refrigeration?: boolean
   initial_budget_bdt?: number | null
+  business_start_date?: string | null
   outlet_id?: string
   outlet_name?: string
   outlet_type?: string
@@ -77,6 +81,7 @@ export interface Shop {
 export interface Product {
   id: string
   shopId: string
+  userId?: string
   name: string
   nameEn?: string
   category: ProductCategory
@@ -87,6 +92,7 @@ export interface Product {
   pricePerUnit?: number
   lowStockThreshold?: number
   imageEmoji?: string
+  syncStatus?: SyncStatus
   updatedAt: string
   deleted: boolean | number
 }
@@ -95,6 +101,7 @@ export interface Batch {
   id: string
   productId: string
   shopId: string
+  userId?: string
   quantity: number
   expiryDate: string
   purchasePrice?: number
@@ -105,6 +112,7 @@ export interface Batch {
   receivedDate?: string
   batchNumber?: number
   addedAt?: string
+  syncStatus?: SyncStatus
   updatedAt: string
   deleted: boolean | number
 }
@@ -114,12 +122,15 @@ export interface Sale {
   batchId?: string
   productId?: string
   shopId: string
+  userId?: string
   quantity: number
   pricePerUnit: number
   soldAt: string
   paymentMethod?: string
   totalAmount?: number
   items?: unknown[]
+  syncStatus?: SyncStatus
+  idempotencyKey?: string
   updatedAt: string
   deleted: boolean | number
 }
@@ -127,16 +138,26 @@ export interface Sale {
 export interface Credit {
   id: string
   shopId: string
+  userId?: string
   customerName: string
   customerPhone?: string
   amount: number
+  originalAmount?: number
+  paidAmount?: number
   description?: string
   note?: string
   dueDate?: string
   isPaid: boolean | number
   paidAt?: string
+  isOpeningBalance?: boolean
+  openingBalanceDate?: string
   lastSmsSentAt?: string
   smsCount?: number
+  version?: number
+  syncStatus?: SyncStatus
+  idempotencyKey?: string
+  lastError?: string
+  conflictServerRecord?: unknown
   createdAt: string
   updatedAt: string
   deleted: boolean | number
@@ -146,27 +167,45 @@ export interface Credit {
 export interface Expense {
   id: string
   shopId: string
+  userId?: string
   category: 'rent' | 'utility' | 'salary' | 'transport' | 'snack' | 'stock' | 'other'
   title: string
   amount: number
   date: string
+  isOpeningBalance?: boolean
   note?: string
+  version?: number
+  syncStatus?: SyncStatus
+  idempotencyKey?: string
+  lastError?: string
   createdAt: string
+  updatedAt?: string
+  deleted?: boolean | number
 }
 
 export interface SupplierDue {
   id: string
   shopId: string
+  userId?: string
   supplierName: string
   supplierPhone?: string
   companyName: string
   amount: number
   paidAmount: number
+  remainingAmount?: number
   dueDate?: string
   status: 'unpaid' | 'partial' | 'paid'
+  isOpeningBalance?: boolean
+  openingBalanceDate?: string
   note?: string
+  version?: number
+  syncStatus?: SyncStatus
+  idempotencyKey?: string
+  lastError?: string
+  conflictServerRecord?: unknown
   createdAt: string
   updatedAt: string
+  deleted?: boolean | number
 }
 
 export interface VoiceParsedTransaction {
@@ -265,19 +304,32 @@ export interface BatchStrategySuggestion {
 
 // ─── Sync / offline ──────────────────────────────────────────────────────────
 
-export type OutboxTable = 'shops' | 'products' | 'batches' | 'sales' | 'credits'
-export type OutboxOperation = 'create' | 'update' | 'delete'
+export type OutboxTable =
+  | 'shops'
+  | 'products'
+  | 'batches'
+  | 'sales'
+  | 'credits'
+  | 'supplierDues'
+  | 'expenses'
+export type OutboxOperation = 'create' | 'update' | 'delete' | 'pay'
 
 export interface OutboxEntry {
   id: string
+  userId?: string
+  shopId?: string
   table: string
   recordId: string
   operation: OutboxOperation
+  idempotencyKey?: string
+  expectedVersion?: number
+  status?: SyncStatus
   payload: unknown
   createdAt: string
   attempts?: number
   lastAttemptAt?: string
   error?: string
+  conflictServerRecord?: unknown
 }
 
 // ─── AI assistant ────────────────────────────────────────────────────────────

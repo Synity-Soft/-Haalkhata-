@@ -1,7 +1,12 @@
-// Dexie React hooks — live-query wrappers for Haat-Bazaar tables
+// Dexie React hooks — strictly scoped live-query wrappers for Haalkhata tables
 import { useLiveQuery } from 'dexie-react-hooks'
 import { subDays, startOfDay } from 'date-fns'
 import { db } from './schema'
+
+function matchesOwner(recordUserId: string | undefined, activeUserId?: string | null): boolean {
+  if (!activeUserId) return false
+  return Boolean(recordUserId && recordUserId === activeUserId)
+}
 
 /** All non-deleted shops */
 export function useShops() {
@@ -12,94 +17,140 @@ export function useShops() {
   )
 }
 
-/** All non-deleted products for a specific shop */
-export function useProducts(shopId: string) {
+/** All non-deleted products for a specific shop & user */
+export function useProducts(shopId: string, userId?: string | null) {
   return useLiveQuery(
-    () =>
-      db.products
-        .where('[shopId+deleted]')
-        // Dexie compound index workaround: filter manually for simplicity
-        .equals([shopId, 0])
+    () => {
+      if (!shopId || !userId) return Promise.resolve([])
+      return db.products
+        .where('shopId')
+        .equals(shopId)
+        .filter((p) => (p.deleted === 0 || p.deleted === false) && matchesOwner(p.userId, userId))
         .sortBy('name')
-        .catch(() =>
-          // fallback if compound index not available
-          db.products
-            .where('shopId')
-            .equals(shopId)
-            .filter(p => p.deleted === 0)
-            .sortBy('name')
-        ),
-    [shopId],
+    },
+    [shopId, userId],
     []
   )
 }
 
-/** All non-deleted batches for a specific shop */
-export function useBatches(shopId: string) {
+/** All non-deleted batches for a specific shop & user */
+export function useBatches(shopId: string, userId?: string | null) {
   return useLiveQuery(
-    () =>
-      db.batches
+    () => {
+      if (!shopId || !userId) return Promise.resolve([])
+      return db.batches
         .where('shopId')
         .equals(shopId)
-        .filter(b => b.deleted === 0)
-        .sortBy('expiryDate'),
-    [shopId],
+        .filter((b) => (b.deleted === 0 || b.deleted === false) && matchesOwner(b.userId, userId))
+        .sortBy('expiryDate')
+    },
+    [shopId, userId],
     []
   )
 }
 
 /**
- * Sales for a shop within the last `days` days (default 90).
- * Sorted ascending by soldAt.
+ * Sales for a shop within the last `days` days (default 90), scoped by shopId and userId.
  */
-export function useSales(shopId: string, days = 90) {
+export function useSales(shopId: string, days = 90, userId?: string | null) {
   return useLiveQuery(
     () => {
+      if (!shopId || !userId) return Promise.resolve([])
       const since = startOfDay(subDays(new Date(), days)).toISOString()
       return db.sales
         .where('shopId')
         .equals(shopId)
-        .filter(s => s.deleted === 0 && s.soldAt >= since)
+        .filter(
+          (s) =>
+            (s.deleted === 0 || s.deleted === false) &&
+            s.soldAt >= since &&
+            matchesOwner(s.userId, userId)
+        )
         .sortBy('soldAt')
     },
-    [shopId, days],
+    [shopId, days, userId],
     []
   )
 }
 
-/** All non-deleted credits for a specific shop */
-export function useCredits(shopId: string) {
+/** All non-deleted customer credits for a specific shop & user */
+export function useCredits(shopId: string, userId?: string | null) {
   return useLiveQuery(
-    () =>
-      db.credits
+    () => {
+      if (!shopId || !userId) return Promise.resolve([])
+      return db.credits
         .where('shopId')
         .equals(shopId)
-        .filter(c => c.deleted === 0)
-        .sortBy('createdAt'),
-    [shopId],
+        .filter((c) => (c.deleted === 0 || c.deleted === false) && matchesOwner(c.userId, userId))
+        .sortBy('createdAt')
+    },
+    [shopId, userId],
+    []
+  )
+}
+
+/** All non-deleted supplier dues for a specific shop & user */
+export function useSupplierDues(shopId: string, userId?: string | null) {
+  return useLiveQuery(
+    () => {
+      if (!shopId || !userId) return Promise.resolve([])
+      return db.supplierDues
+        .where('shopId')
+        .equals(shopId)
+        .filter((d) => (!d.deleted || d.deleted === 0) && matchesOwner(d.userId, userId))
+        .sortBy('createdAt')
+    },
+    [shopId, userId],
+    []
+  )
+}
+
+/** All non-deleted expenses for a specific shop & user */
+export function useExpenses(shopId: string, userId?: string | null) {
+  return useLiveQuery(
+    () => {
+      if (!shopId || !userId) return Promise.resolve([])
+      return db.expenses
+        .where('shopId')
+        .equals(shopId)
+        .filter((e) => (!e.deleted || e.deleted === 0) && matchesOwner(e.userId, userId))
+        .sortBy('createdAt')
+    },
+    [shopId, userId],
     []
   )
 }
 
 /** A single product plus all its non-deleted batches */
-export function useProductWithBatches(productId: string) {
+export function useProductWithBatches(productId: string, userId?: string | null) {
   return useLiveQuery(async () => {
+    if (!productId || !userId) return null
     const product = await db.products.get(productId)
-    if (!product || product.deleted === 1) return null
+    if (!product || product.deleted === 1 || !matchesOwner(product.userId, userId)) return null
     const batches = await db.batches
       .where('productId')
       .equals(productId)
-      .filter(b => b.deleted === 0)
+      .filter((b) => (b.deleted === 0 || b.deleted === false) && matchesOwner(b.userId, userId))
       .sortBy('expiryDate')
     return { product, batches }
-  }, [productId])
+  }, [productId, userId])
 }
 
-/** Outbox entries ordered by createdAt ascending (oldest first for sync) */
-export function useOutbox() {
+/** Outbox entries scoped to active user & optional shopId, ordered by createdAt ascending */
+export function useOutbox(userId?: string | null, shopId?: string | null) {
   return useLiveQuery(
-    () => db.outbox.orderBy('createdAt').toArray(),
-    [],
+    () => {
+      if (!userId) return Promise.resolve([])
+      return db.outbox
+        .orderBy('createdAt')
+        .filter((e) => {
+          if (e.userId !== userId) return false
+          if (shopId && e.shopId && e.shopId !== shopId) return false
+          return true
+        })
+        .toArray()
+    },
+    [userId, shopId],
     []
   )
 }

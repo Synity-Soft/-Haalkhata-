@@ -11,26 +11,171 @@ Comprehensive automated tests covering:
 6. Mocked Gemini function-calling end-to-end multi-turn loop.
 """
 
+import atexit
 import os
+import shutil
 import sys
-import uuid
+import tempfile
 import unittest
+from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 
-# Set test environment
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
+# Set test environment BEFORE importing backend/mcp_server modules so live bazarbondhu.db is never touched
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-32-bytes-minimum-length-for-hs256-tests"
 
+_AI_TEST_TMP_DIR = tempfile.mkdtemp(prefix="hk_ai_test_")
+atexit.register(lambda: shutil.rmtree(_AI_TEST_TMP_DIR, ignore_errors=True))
+_AI_TEST_DB = Path(_AI_TEST_TMP_DIR) / "test_ai_agent.db"
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{_AI_TEST_DB}")
+os.environ.setdefault("HAALKHATA_DB_PATH", str(_AI_TEST_DB))
+os.environ.setdefault("MCP_DATABASE_URL", f"sqlite:///{_AI_TEST_DB}")
+
 from starlette.testclient import TestClient
 from google.genai import types
 
+from backend.database import Base, ensure_phase3_schema_columns, get_db
+from backend.models import InventoryBatch, Outlet, OutletProduct, Product, Sale
 from backend.main import app
 from backend.ai_service import ai_agent
 from backend.mcp_client import mcp_client
+
+
+def _build_isolated_ai_session():
+    eng = create_engine(
+        f"sqlite:///{_AI_TEST_DB}",
+        connect_args={"check_same_thread": False},
+        echo=False,
+    )
+
+    @event.listens_for(eng, "connect")
+    def _pragmas(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys = ON;")
+        cur.execute("PRAGMA journal_mode = WAL;")
+        cur.close()
+
+    Base.metadata.create_all(bind=eng)
+    ensure_phase3_schema_columns(eng)
+    SessionCls = sessionmaker(bind=eng, autocommit=False, autoflush=False, expire_on_commit=False)
+
+    with SessionCls() as db:
+        if not db.get(Outlet, "OUT001"):
+            db.add(
+                Outlet(
+                    outlet_id="OUT001",
+                    outlet_name="Dhanmondi Test Store",
+                    outlet_type="Grocery shop",
+                    area_type="Mixed residential",
+                    district="Dhaka",
+                    neighbourhood="Dhanmondi",
+                    business_size="Small",
+                )
+            )
+            db.add(
+                Product(
+                    product_id="PROD001",
+                    product_name="Miniket Rice 25kg",
+                    product_name_bn="মিনিকেট চাল ২৫ কেজি",
+                    category="Rice & Grains",
+                    unit="bag",
+                    typical_shelf_life_days=180,
+                    average_cost_price_poisha=150000,
+                    average_selling_price_poisha=168000,
+                )
+            )
+            db.add(
+                Product(
+                    product_id="PROD002",
+                    product_name="Fresh Milk 1L",
+                    product_name_bn="তাজা দুধ ১ লিটার",
+                    category="Dairy",
+                    unit="pack",
+                    typical_shelf_life_days=7,
+                    average_cost_price_poisha=8000,
+                    average_selling_price_poisha=9500,
+                )
+            )
+            db.add(
+                OutletProduct(
+                    outlet_product_id="OP-OUT001-PROD001",
+                    outlet_id="OUT001",
+                    product_id="PROD001",
+                    minimum_stock_level=2,
+                    maximum_stock_level=50,
+                    reorder_point=10,
+                    purchase_cost_poisha=150000,
+                    selling_price_poisha=168000,
+                    average_daily_demand=3.0,
+                )
+            )
+            db.add(
+                OutletProduct(
+                    outlet_product_id="OP-OUT001-PROD002",
+                    outlet_id="OUT001",
+                    product_id="PROD002",
+                    minimum_stock_level=1,
+                    maximum_stock_level=30,
+                    reorder_point=5,
+                    purchase_cost_poisha=8000,
+                    selling_price_poisha=9500,
+                    average_daily_demand=2.0,
+                )
+            )
+            db.add(
+                InventoryBatch(
+                    batch_id="BATCH-EXPIRED-1",
+                    outlet_id="OUT001",
+                    product_id="PROD002",
+                    batch_received_date=date(2026, 11, 1),
+                    expiry_date=date(2026, 11, 14),
+                    initial_quantity=5,
+                    remaining_quantity=4,
+                    purchase_cost_per_unit_poisha=8000,
+                    selling_price_per_unit_poisha=9500,
+                    batch_status="Expired",
+                )
+            )
+            db.add(
+                InventoryBatch(
+                    batch_id="BATCH-NEAR-1",
+                    outlet_id="OUT001",
+                    product_id="PROD002",
+                    batch_received_date=date(2026, 11, 10),
+                    expiry_date=date(2026, 11, 20),
+                    initial_quantity=8,
+                    remaining_quantity=8,
+                    purchase_cost_per_unit_poisha=8000,
+                    selling_price_per_unit_poisha=9500,
+                    batch_status="Active",
+                )
+            )
+            db.add(
+                Sale(
+                    sale_id="SALE-AI-1",
+                    transaction_id="TXN-AI-1",
+                    outlet_id="OUT001",
+                    product_id="PROD001",
+                    sale_date=date(2026, 11, 16),
+                    quantity_sold=2,
+                    unit_selling_price_poisha=168000,
+                    unit_cost_price_poisha=150000,
+                    total_sales_poisha=336000,
+                    payment_method="Cash",
+                )
+            )
+            db.commit()
+    return eng, SessionCls
+
+
+_AI_ENGINE, _AI_SESSION_CLS = _build_isolated_ai_session()
 
 
 class TestAIAgentSecurityAndEndpoints(unittest.TestCase):
@@ -38,10 +183,23 @@ class TestAIAgentSecurityAndEndpoints(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        def _override_db():
+            db = _AI_SESSION_CLS()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        cls._prev_override = app.dependency_overrides.get(get_db)
+        app.dependency_overrides[get_db] = _override_db
+        cls._p1 = patch("backend.mcp_client.SessionLocal", _AI_SESSION_CLS)
+        cls._p2 = patch("mcp_server.db.ReadOnlySession", _AI_SESSION_CLS)
+        cls._p1.start()
+        cls._p2.start()
         cls.client = TestClient(app)
 
         # 1. Create User A with Branch A
-        cls.user_a_name = f"ai_user_a_{uuid.uuid4().hex[:8]}"
+        cls.user_a_name = f"ai_user_a_{os.getpid()}_a"
         res_a = cls.client.post("/api/auth/register", json={
             "username": cls.user_a_name,
             "password": "Password123",
@@ -52,15 +210,24 @@ class TestAIAgentSecurityAndEndpoints(unittest.TestCase):
         cls.outlet_a = res_a.json()["user"]["branches"][0]["outlet_id"]
 
         # 2. Create User B with Branch B
-        cls.user_b_name = f"ai_user_b_{uuid.uuid4().hex[:8]}"
+        cls.user_b_name = f"ai_user_b_{os.getpid()}_b"
         res_b = cls.client.post("/api/auth/register", json={
             "username": cls.user_b_name,
             "password": "Password123",
             "shopName": "User B Grocers",
-            "branches": [{"name": "Branch B", "district": "Chittagong", "area": "Agrabad"}],
+            "branches": [{"name": "Branch B", "district": "Dhaka", "area": "Dhanmondi"}],
         })
         cls.token_b = res_b.json()["access_token"]
         cls.outlet_b = res_b.json()["user"]["branches"][0]["outlet_id"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._p2.stop()
+        cls._p1.stop()
+        if cls._prev_override is None:
+            app.dependency_overrides.pop(get_db, None)
+        else:
+            app.dependency_overrides[get_db] = cls._prev_override
 
     def test_unauthenticated_request_rejected(self):
         """Calling /api/ai/chat without Bearer token returns HTTP 401."""
@@ -86,26 +253,6 @@ class TestAIAgentSecurityAndEndpoints(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.json()
         self.assertTrue(data["success"])
-
-    def test_ai_health_and_alias_endpoints(self):
-        """Verifies GET /api/ai/health and route aliases resolve with 200 OK (no 404)."""
-        res1 = self.client.get("/api/ai/health")
-        self.assertEqual(res1.status_code, 200)
-        data1 = res1.json()
-        self.assertEqual(data1["status"], "healthy")
-        self.assertEqual(data1["chat_endpoint"], "/api/ai/chat")
-
-        res2 = self.client.get("/ai/health")
-        self.assertEqual(res2.status_code, 200)
-
-        # Verify chat alias /ai/chat works with auth
-        res_alias = self.client.post(
-            "/ai/chat",
-            headers={"Authorization": f"Bearer {self.token_a}"},
-            json={"question": "How much did I sell today?", "outlet_id": self.outlet_a},
-        )
-        self.assertEqual(res_alias.status_code, 200)
-        self.assertTrue(res_alias.json()["success"])
         self.assertEqual(data["outlet_id"], self.outlet_a)
         self.assertIn("get_sales_summary", data["tools_used"])
 
@@ -140,11 +287,12 @@ class TestAIAgentSecurityAndEndpoints(unittest.TestCase):
         self.assertTrue(data["success"])
 
     def test_ai_health_and_alias_endpoints(self):
-        """Verifies GET /api/ai/health and route aliases resolve with 200 OK (no 404)."""
+        """Verifies GET /api/ai/health and route aliases resolve with 200 OK and honest Gemini status."""
         res1 = self.client.get("/api/ai/health")
         self.assertEqual(res1.status_code, 200)
         data1 = res1.json()
-        self.assertEqual(data1["status"], "healthy")
+        self.assertIn(data1["status"], ("healthy", "degraded"))
+        self.assertTrue(data1["deterministic_fallback_ready"])
         self.assertEqual(data1["chat_endpoint"], "/api/ai/chat")
 
         res2 = self.client.get("/ai/health")
@@ -163,7 +311,19 @@ class TestAIAgentSecurityAndEndpoints(unittest.TestCase):
 
 
 class TestAIAgentBilingualAndToolDispatch(unittest.IsolatedAsyncioTestCase):
-    """Verifies bilingual natural language queries, tool selection, and grounded outputs."""
+    """Verifies bilingual natural language queries, tool selection, and grounded outputs against isolated temp DB."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._p1 = patch("backend.mcp_client.SessionLocal", _AI_SESSION_CLS)
+        cls._p2 = patch("mcp_server.db.ReadOnlySession", _AI_SESSION_CLS)
+        cls._p1.start()
+        cls._p2.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._p2.stop()
+        cls._p1.stop()
 
     async def test_bangla_sales_query(self):
         """Bangla sales question triggers get_sales_summary and returns Bengali formatted reply."""
@@ -205,6 +365,18 @@ class TestAIAgentBilingualAndToolDispatch(unittest.IsolatedAsyncioTestCase):
 
 class TestGeminiFunctionCallingMocked(unittest.IsolatedAsyncioTestCase):
     """Simulates Gemini function calling loop with mock client to test turn-by-turn orchestration without quota consumption."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._p1 = patch("backend.mcp_client.SessionLocal", _AI_SESSION_CLS)
+        cls._p2 = patch("mcp_server.db.ReadOnlySession", _AI_SESSION_CLS)
+        cls._p1.start()
+        cls._p2.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._p2.stop()
+        cls._p1.stop()
 
     async def test_mocked_gemini_two_turn_tool_execution(self):
         """Verifies Gemini function_calls detection, tool dispatch, and synthesis."""

@@ -86,7 +86,8 @@ describe('Visible UI Migration — Production Integrity & Theme Guards', () => {
 
     const dashboard = readSrc('src/pages/Dashboard.tsx')
     expect(dashboard).not.toMatch(/\bbg-white\b/)
-    expect(dashboard).toContain('themeTokens')
+    expect(dashboard).toContain('bg-hk-surface')
+    expect(dashboard).toContain('var(--surface)')
 
     const settings = readSrc('src/pages/Settings.tsx')
     expect(settings).toContain('sm:col-span-2')

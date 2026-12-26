@@ -253,7 +253,7 @@ export default function AuthPage() {
         country: 'Bangladesh',
         district: primaryDistrict,
         city: isDhaka ? 'Dhaka' : primaryDistrict,
-        zone_id: isDhaka ? selectedZoneId : undefined,
+        zone_id: isDhaka ? selectedZoneId : '',
         area: cleanArea,
         area_type: selectedAreaType,
         business_size: selectedBusinessSize,
@@ -269,7 +269,7 @@ export default function AuthPage() {
             country: 'Bangladesh',
             district: b.district,
             city: bIsDhaka ? 'Dhaka' : b.district,
-            zone_id: bIsDhaka ? b.zone_id || selectedZoneId : undefined,
+            zone_id: bIsDhaka ? b.zone_id || selectedZoneId : '',
             area: b.area.trim() || b.district,
             area_type: selectedAreaType,
             business_size: selectedBusinessSize,
@@ -289,7 +289,7 @@ export default function AuthPage() {
         country: 'Bangladesh',
         district: primaryDistrict,
         city: isDhaka ? 'Dhaka' : primaryDistrict,
-        zone_id: isDhaka ? selectedZoneId : undefined,
+        zone_id: isDhaka ? selectedZoneId : '',
         area: cleanArea,
         area_type: selectedAreaType,
         business_size: selectedBusinessSize,
@@ -413,7 +413,7 @@ export default function AuthPage() {
             type="button"
             onClick={() => setTheme(isDark ? 'light' : 'dark')}
             aria-label="Toggle Theme"
-            className="w-10 h-10 rounded-full border border-hk-border bg-hk-surface flex items-center justify-center text-hk-text hover:border-hk-primary transition-colors shadow-hk-sm"
+            className="w-12 h-12 sm:w-10 sm:h-10 rounded-full border border-hk-border bg-hk-surface flex items-center justify-center text-hk-text hover:border-hk-primary transition-colors shadow-hk-sm"
           >
             {isDark ? <Sun className="w-4 h-4 text-hk-primary" /> : <Moon className="w-4 h-4 text-hk-text" />}
           </button>
@@ -775,7 +775,7 @@ export default function AuthPage() {
                         <button
                           type="button"
                           onClick={handleRegenerateUserId}
-                          className="min-h-[32px] px-2.5 py-1 rounded-full bg-hk-surface border border-hk-border text-[11px] font-bold text-hk-text hover:border-hk-primary inline-flex items-center gap-1"
+                          className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full bg-hk-surface border border-hk-border text-[11px] font-bold text-hk-text hover:border-hk-primary inline-flex items-center gap-1"
                         >
                           <RefreshCw className="w-3 h-3" />
                           <span>{lang === 'bn' ? 'স্বয়ংক্রিয় প্রস্তাব' : 'Suggest ID'}</span>
@@ -784,7 +784,7 @@ export default function AuthPage() {
                           <button
                             type="button"
                             onClick={handleCopyUserId}
-                            className="min-h-[32px] px-2.5 py-1 rounded-full bg-hk-surface border border-hk-border text-[11px] font-bold text-hk-text hover:border-hk-primary inline-flex items-center gap-1"
+                            className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full bg-hk-surface border border-hk-border text-[11px] font-bold text-hk-text hover:border-hk-primary inline-flex items-center gap-1"
                           >
                             {copiedId ? (
                               <>
@@ -951,17 +951,30 @@ export default function AuthPage() {
                           <select
                             value={b.district}
                             onChange={(e) => {
-                              const updated = [...extraBranches]
-                              updated[idx].district = e.target.value
-                              if (e.target.value !== 'Dhaka') {
-                                updated[idx].area = e.target.value
-                              } else {
-                                const z =
-                                  DHAKA_PILOT_ZONES.find((item) => item.zone_id === updated[idx].zone_id) ||
-                                  DHAKA_PILOT_ZONES[0]
-                                updated[idx].area = z.included_areas[0]
-                              }
-                              setExtraBranches(updated)
+                              const nextDistrict = e.target.value
+                              setExtraBranches((prev) =>
+                                prev.map((item, i) => {
+                                  if (i !== idx) return item
+                                  if (nextDistrict !== 'Dhaka') {
+                                    return {
+                                      ...item,
+                                      district: nextDistrict,
+                                      area: nextDistrict,
+                                      name: `${nextDistrict}, ${nextDistrict}`,
+                                    }
+                                  }
+                                  const z =
+                                    DHAKA_PILOT_ZONES.find((zItem) => zItem.zone_id === item.zone_id) ||
+                                    DHAKA_PILOT_ZONES[0]
+                                  return {
+                                    ...item,
+                                    district: nextDistrict,
+                                    zone_id: z.zone_id,
+                                    area: z.included_areas[0],
+                                    name: `${z.included_areas[0]}, ${nextDistrict}`,
+                                  }
+                                })
+                              )
                             }}
                             className="w-full px-2.5 py-1.5 rounded-hk-sm border border-hk-border bg-hk-surface2 text-hk-text text-xs"
                           >
@@ -977,15 +990,22 @@ export default function AuthPage() {
                               <select
                                 value={b.zone_id}
                                 onChange={(e) => {
-                                  const updated = [...extraBranches]
                                   const nextZoneId = e.target.value
                                   const nextZone =
                                     DHAKA_PILOT_ZONES.find((z) => z.zone_id === nextZoneId) ||
                                     DHAKA_PILOT_ZONES[0]
-                                  updated[idx].zone_id = nextZoneId
-                                  updated[idx].area = nextZone.included_areas[0]
-                                  updated[idx].name = `${nextZone.included_areas[0]}, ${updated[idx].district}`
-                                  setExtraBranches(updated)
+                                  setExtraBranches((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            zone_id: nextZoneId,
+                                            area: nextZone.included_areas[0],
+                                            name: `${nextZone.included_areas[0]}, ${item.district}`,
+                                          }
+                                        : item
+                                    )
+                                  )
                                 }}
                                 className="w-full px-2.5 py-1.5 rounded-hk-sm border border-hk-border bg-hk-surface2 text-hk-text text-xs"
                               >
@@ -998,10 +1018,18 @@ export default function AuthPage() {
                               <select
                                 value={b.area}
                                 onChange={(e) => {
-                                  const updated = [...extraBranches]
-                                  updated[idx].area = e.target.value
-                                  updated[idx].name = `${e.target.value}, ${updated[idx].district}`
-                                  setExtraBranches(updated)
+                                  const nextArea = e.target.value
+                                  setExtraBranches((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            area: nextArea,
+                                            name: `${nextArea}, ${item.district}`,
+                                          }
+                                        : item
+                                    )
+                                  )
                                 }}
                                 className="w-full px-2.5 py-1.5 rounded-hk-sm border border-hk-border bg-hk-surface2 text-hk-text text-xs"
                               >
@@ -1020,10 +1048,18 @@ export default function AuthPage() {
                               type="text"
                               value={b.area}
                               onChange={(e) => {
-                                const updated = [...extraBranches]
-                                updated[idx].area = e.target.value
-                                updated[idx].name = `${e.target.value}, ${updated[idx].district}`
-                                setExtraBranches(updated)
+                                const nextArea = e.target.value
+                                setExtraBranches((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          area: nextArea,
+                                          name: `${nextArea}, ${item.district}`,
+                                        }
+                                      : item
+                                  )
+                                )
                               }}
                               placeholder={lang === 'bn' ? 'এলাকা / বাজার' : 'Area / Market'}
                               className="sm:col-span-2 w-full px-2.5 py-1.5 rounded-hk-sm border border-hk-border bg-hk-surface2 text-hk-text text-xs"

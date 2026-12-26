@@ -434,18 +434,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         has_refrigeration: !!data.has_refrigeration,
         initial_budget_bdt: shopkeeperType === 'new' ? data.initial_budget_bdt : undefined,
         business_start_date: data.business_start_date,
-        branches: data.branches?.map((b) => ({
-          name: b.name || `${b.area || ''}, ${b.district || ''}`.trim() || 'Branch',
-          country: b.country || data.country || 'Bangladesh',
-          district: b.district || data.district || 'Dhaka',
-          city: b.city || data.city || 'Dhaka',
-          zone_id: b.zone_id || data.zone_id,
-          area: b.area || data.area || '',
-          area_type: b.area_type || data.area_type,
-          business_size: b.business_size || data.business_size,
-          has_refrigeration: b.has_refrigeration ?? !!data.has_refrigeration,
-          business_start_date: b.business_start_date || data.business_start_date,
-        })),
+        branches: data.branches?.map((b) => {
+          const branchDistrict = (b.district || data.district || 'Dhaka').trim()
+          const isDhakaBranch = branchDistrict.toLowerCase() === 'dhaka'
+          return {
+            name: b.name || `${b.area || ''}, ${b.district || ''}`.trim() || 'Branch',
+            country: b.country || data.country || 'Bangladesh',
+            district: b.district || data.district || 'Dhaka',
+            city: b.city || (isDhakaBranch ? 'Dhaka' : branchDistrict),
+            zone_id: isDhakaBranch ? (b.zone_id ?? data.zone_id) : '',
+            area: b.area || data.area || '',
+            area_type: b.area_type || data.area_type,
+            business_size: b.business_size || data.business_size,
+            has_refrigeration: b.has_refrigeration ?? !!data.has_refrigeration,
+            business_start_date: b.business_start_date || data.business_start_date,
+          }
+        }),
       })
 
       if (!res || !res.success || !res.user?.id || !res.access_token) {

@@ -92,6 +92,11 @@ describe('Phase 2 Auth, Smart User ID, Location & Password Strength', () => {
     expect(auth).toContain('evaluatePasswordStrength')
     expect(auth).toContain('suggestUserId')
     expect(auth).toContain('isDuplicateUsernameError')
+    expect(auth).toContain('min-h-[44px]')
+
+    const authCtx = readSrc('src/context/AuthContext.tsx')
+    expect(authCtx).toContain('isDhakaBranch')
+    expect(authCtx).toContain("isDhakaBranch ? (b.zone_id ?? data.zone_id) : ''")
 
     const picker = readSrc('src/components/auth/ShopLocationPicker.tsx')
     expect(picker).toContain('navigator.geolocation')

@@ -558,34 +558,32 @@ export default function Dashboard() {
             variant="primary"
             size="lg"
             onClick={() => setQuickSaleOpen(true)}
-            icon={<ShoppingCart className="w-5 h-5" />}
             className="min-h-[52px] px-6 text-base font-bold shadow-hk-md"
           >
-            {lang === 'bn' ? 'বিক্রি ও পিওএস' : 'Open POS / Sale'}
+            <ShoppingCart className="w-5 h-5 shrink-0" />
+            <span>{lang === 'bn' ? 'বিক্রি ও পিওএস' : 'Open POS / Sale'}</span>
           </Button>
 
           <Button
             variant="glass"
             size="lg"
             onClick={() => setVoiceModalOpen(true)}
-            icon={<Mic className="w-4 h-4 text-hk-primary" />}
             className="min-h-[52px] px-5 text-sm font-bold"
           >
-            {lang === 'bn' ? 'ভয়েস খাতা' : 'Voice Ledger'}
+            <Mic className="w-4 h-4 text-hk-primary shrink-0" />
+            <span>{lang === 'bn' ? 'ভয়েস খাতা' : 'Voice Ledger'}</span>
           </Button>
 
           <Button
             variant="glass"
             size="lg"
             onClick={() => navigate('/assistant')}
-            icon={
-              <span className="w-7 h-7 rounded-full bg-[#39865A] dark:bg-[#6AD091] text-[#FFFDF8] dark:text-[#1B1B1B] inline-flex items-center justify-center shrink-0">
-                <Bot className="w-4 h-4" />
-              </span>
-            }
             className="min-h-[52px] px-5 text-sm font-bold border-2 border-[#39865A]/40 dark:border-[#6AD091]/40 bg-[#F3F8F5] dark:bg-[#1E2B24]"
           >
-            {lang === 'bn' ? 'এআই সহকারী' : 'AI Copilot'}
+            <span className="w-7 h-7 rounded-full bg-[#39865A] dark:bg-[#6AD091] text-[#FFFDF8] dark:text-[#1B1B1B] inline-flex items-center justify-center shrink-0">
+              <Bot className="w-4 h-4" />
+            </span>
+            <span>{lang === 'bn' ? 'এআই সহকারী' : 'AI Copilot'}</span>
           </Button>
         </div>
       </section>

@@ -1,4 +1,5 @@
-// Root App component — sets up providers and routing
+// Root App component — sets up providers, lazy-loaded routes, and auth guards
+import { Suspense, lazy, type ComponentType } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { ThemeProvider } from '@/providers/ThemeProvider'
 import { LanguageProvider } from '@/i18n'
@@ -7,32 +8,58 @@ import { ShopProvider } from '@/hooks/useShopContext'
 import Layout from '@/components/layout/Layout'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
-
-// Pages
-import AuthPage  from '@/pages/Auth'
-import Dashboard from '@/pages/Dashboard'
-import Inventory from '@/pages/Inventory'
-import Purchase  from '@/pages/Purchase'
-import Expiry    from '@/pages/Expiry'
-import Discounts from '@/pages/Discounts'
-import Assistant from '@/pages/Assistant'
-import Reports   from '@/pages/Reports'
-import Festivals from '@/pages/Festivals'
-import Settings  from '@/pages/Settings'
-import Credit    from '@/pages/Credit'
-import ShopNetwork from '@/pages/ShopNetwork'
-import OnboardingExisting from '@/pages/OnboardingExisting'
-import OnboardingStarter  from '@/pages/OnboardingStarter'
-
+import { MorphingLoader } from '@/components/ui'
 import { api } from '@/lib/api'
 
-function LoginGate() {
+// Keep AuthPage eager so /login renders immediately even offline or on slow connections
+import AuthPage from '@/pages/Auth'
+
+// Lazy-load ERP & onboarding route bundles cleanly
+const Dashboard = lazy(() => import('@/pages/Dashboard'))
+const Inventory = lazy(() => import('@/pages/Inventory'))
+const Purchase = lazy(() => import('@/pages/Purchase'))
+const Expiry = lazy(() => import('@/pages/Expiry'))
+const Discounts = lazy(() => import('@/pages/Discounts'))
+const Assistant = lazy(() => import('@/pages/Assistant'))
+const Reports = lazy(() => import('@/pages/Reports'))
+const Festivals = lazy(() => import('@/pages/Festivals'))
+const Settings = lazy(() => import('@/pages/Settings'))
+const Credit = lazy(() => import('@/pages/Credit'))
+const ShopNetwork = lazy(() => import('@/pages/ShopNetwork'))
+const OnboardingExisting = lazy(() => import('@/pages/OnboardingExisting'))
+const OnboardingStarter = lazy(() => import('@/pages/OnboardingStarter'))
+
+function RouteFallback() {
+  return (
+    <div className="min-h-[45dvh] flex items-center justify-center py-12">
+      <MorphingLoader label="লোড হচ্ছে..." />
+    </div>
+  )
+}
+
+function LazyRoute({
+  Component,
+  fallbackTitle,
+}: {
+  Component: ComponentType
+  fallbackTitle: string
+}) {
+  return (
+    <ErrorBoundary fallbackTitle={fallbackTitle}>
+      <Suspense fallback={<RouteFallback />}>
+        <Component />
+      </Suspense>
+    </ErrorBoundary>
+  )
+}
+
+export function LoginGate() {
   const { isAuthenticated, isLoading, sessionMode } = useAuth()
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-surface-light dark:bg-surface-dark">
-        <div className="w-10 h-10 border-4 border-brand-yellow border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-screen flex items-center justify-center bg-hk-bg">
+        <MorphingLoader label="হালখাতা লোড হচ্ছে..." />
       </div>
     )
   }
@@ -57,7 +84,7 @@ export default function App() {
           <ShopProvider>
             <BrowserRouter>
               <Routes>
-                {/* At first, log in and account registration page will appear */}
+                {/* Public login & registration route */}
                 <Route
                   path="/login"
                   element={
@@ -73,105 +100,118 @@ export default function App() {
                     <Route
                       index
                       element={
-                        <ErrorBoundary fallbackTitle="ড্যাশবোর্ড লোড হতে সমস্যা হয়েছে">
-                          <Dashboard />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Dashboard}
+                          fallbackTitle="ড্যাশবোর্ড লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="inventory"
                       element={
-                        <ErrorBoundary fallbackTitle="ইনভেন্টরি পাতা লোড হতে সমস্যা হয়েছে">
-                          <Inventory />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Inventory}
+                          fallbackTitle="ইনভেন্টরি পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="purchase"
                       element={
-                        <ErrorBoundary fallbackTitle="ক্রয় সুপারিশ লোড হতে সমস্যা হয়েছে">
-                          <Purchase />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Purchase}
+                          fallbackTitle="ক্রয় সুপারিশ লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="expiry"
                       element={
-                        <ErrorBoundary fallbackTitle="মেয়াদ পর্যবেক্ষণ পাতা লোড হতে সমস্যা হয়েছে">
-                          <Expiry />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Expiry}
+                          fallbackTitle="মেয়াদ পর্যবেক্ষণ পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="discounts"
                       element={
-                        <ErrorBoundary fallbackTitle="ছাড় সুপারিশ পাতা লোড হতে সমস্যা হয়েছে">
-                          <Discounts />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Discounts}
+                          fallbackTitle="ছাড় সুপারিশ পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="assistant"
                       element={
-                        <ErrorBoundary fallbackTitle="এআই সহকারী লোড হতে সমস্যা হয়েছে">
-                          <Assistant />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Assistant}
+                          fallbackTitle="এআই সহকারী লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="reports"
                       element={
-                        <ErrorBoundary fallbackTitle="রিপোর্ট পাতা লোড হতে সমস্যা হয়েছে">
-                          <Reports />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Reports}
+                          fallbackTitle="রিপোর্ট পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="festivals"
                       element={
-                        <ErrorBoundary fallbackTitle="উৎসব ও চাহিদার পূর্বাভাস লোড হতে সমস্যা হয়েছে">
-                          <Festivals />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Festivals}
+                          fallbackTitle="উৎসব ও চাহিদার পূর্বাভাস লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="settings"
                       element={
-                        <ErrorBoundary fallbackTitle="সেটিংস পাতা লোড হতে সমস্যা হয়েছে">
-                          <Settings />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Settings}
+                          fallbackTitle="সেটিংস পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="credit"
                       element={
-                        <ErrorBoundary fallbackTitle="বাকির খাতা লোড হতে সমস্যা হয়েছে">
-                          <Credit />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={Credit}
+                          fallbackTitle="বাকির খাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="network"
                       element={
-                        <ErrorBoundary fallbackTitle="দোকান নেটওয়ার্ক পাতা লোড হতে সমস্যা হয়েছে">
-                          <ShopNetwork />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={ShopNetwork}
+                          fallbackTitle="দোকান নেটওয়ার্ক পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="onboarding/existing"
                       element={
-                        <ErrorBoundary fallbackTitle="অনবোর্ডিং পাতা লোড হতে সমস্যা হয়েছে">
-                          <OnboardingExisting />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={OnboardingExisting}
+                          fallbackTitle="অনবোর্ডিং পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                     <Route
                       path="onboarding/starter"
                       element={
-                        <ErrorBoundary fallbackTitle="স্মার্ট শপ স্টার্টার পাতা লোড হতে সমস্যা হয়েছে">
-                          <OnboardingStarter />
-                        </ErrorBoundary>
+                        <LazyRoute
+                          Component={OnboardingStarter}
+                          fallbackTitle="স্মার্ট শপ স্টার্টার পাতা লোড হতে সমস্যা হয়েছে"
+                        />
                       }
                     />
                   </Route>

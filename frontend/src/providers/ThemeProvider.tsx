@@ -1,7 +1,9 @@
 // Theme provider: light / dark / system with no flash on load
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react'
 
-type Theme = 'light' | 'dark' | 'system'
+export type Theme = 'light' | 'dark' | 'system'
+
+export const THEME_STORAGE_KEY = 'hb-theme'
 
 interface ThemeContextValue {
   theme: Theme
@@ -11,28 +13,52 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
-function getEffective(theme: Theme): 'light' | 'dark' {
+export function resolveEffectiveTheme(theme: Theme, prefersDark?: boolean): 'light' | 'dark' {
   if (theme === 'system') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    if (typeof prefersDark === 'boolean') return prefersDark ? 'dark' : 'light'
+    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches
+      ? 'dark'
+      : 'light'
   }
   return theme
 }
 
+export function applyThemeToDocument(
+  eff: 'light' | 'dark',
+  root: HTMLElement | null = typeof document !== 'undefined' ? document.documentElement : null
+): void {
+  if (!root) return
+  root.classList.toggle('dark', eff === 'dark')
+  root.setAttribute('data-theme', eff)
+  root.style.colorScheme = eff
+}
+
+function getEffective(theme: Theme): 'light' | 'dark' {
+  return resolveEffectiveTheme(theme)
+}
+
 function applyTheme(t: Theme): void {
-  const eff = getEffective(t)
-  document.documentElement.classList.toggle('dark', eff === 'dark')
+  applyThemeToDocument(getEffective(t))
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => {
-    const stored = localStorage.getItem('hb-theme')
-    if (stored === 'light' || stored === 'dark' || stored === 'system') return stored
+    try {
+      const stored = localStorage.getItem(THEME_STORAGE_KEY)
+      if (stored === 'light' || stored === 'dark' || stored === 'system') return stored
+    } catch {
+      // Ignore storage errors
+    }
     return 'system'
   })
 
   const setTheme = (t: Theme) => {
     setThemeState(t)
-    localStorage.setItem('hb-theme', t)
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, t)
+    } catch {
+      // Ignore storage errors
+    }
     applyTheme(t)
   }
 

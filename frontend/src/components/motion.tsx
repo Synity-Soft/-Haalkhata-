@@ -1,14 +1,23 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react'
-import { motion, useMotionValue, useTransform } from 'framer-motion'
+import { motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion'
 import { useLocation } from 'react-router-dom'
 import { toast, Toaster } from 'sonner'
 import { Check, Bell, Hourglass, RefreshCw } from 'lucide-react'
 import { toBengaliDigits, formatBengaliCurrency } from '@/lib/bn'
 import { usePerfTier } from '@/lib/perf'
+import {
+  MOTION_TIMING,
+  MOTION_EASE,
+  tileStaggerVariants,
+  tileItemVariants,
+  shouldAnimateMotion,
+} from '@/lib/motionPresets'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useBatches } from '@/db/hooks'
 import { getUpcomingFestivals } from '@/engines/festival'
 import { cn } from '@/lib/utils'
+
+export { MOTION_TIMING, MOTION_EASE, tileStaggerVariants, tileItemVariants, shouldAnimateMotion }
 
 // ─── 1. PageTransition ──────────────────────────────────────────────────────
 export interface PageTransitionProps {
@@ -18,8 +27,9 @@ export interface PageTransitionProps {
 export function PageTransition({ children }: PageTransitionProps) {
   const location = useLocation()
   const { canAnimate, tier } = usePerfTier()
+  const reducedMotion = useReducedMotion()
 
-  if (!canAnimate || tier === 'low') {
+  if (!shouldAnimateMotion(canAnimate, tier, reducedMotion)) {
     return <div className="w-full">{children}</div>
   }
 
@@ -60,7 +70,8 @@ export function AnimatedNumber({
   suffix = '',
 }: AnimatedNumberProps) {
   const { canAnimate, tier } = usePerfTier()
-  const isAnimated = canAnimate && tier !== 'low'
+  const reducedMotion = useReducedMotion()
+  const isAnimated = shouldAnimateMotion(canAnimate, tier, reducedMotion)
 
   const [displayValue, setDisplayValue] = useState<number>(() => value)
   const prevValueRef = useRef<number>(value)
@@ -340,16 +351,119 @@ export function SaveToaster() {
       richColors
       toastOptions={{
         style: {
-          backgroundColor: '#FFFDF5',
-          border: '1.5px solid #F0D080',
-          color: '#4A2E0F',
+          backgroundColor: 'var(--surface)',
+          border: '1px solid var(--border)',
+          color: 'var(--text-primary)',
           borderRadius: '1rem',
           fontSize: '0.9375rem',
           fontWeight: 600,
-          boxShadow: '0 8px 24px -4px rgba(74, 46, 15, 0.15)',
+          boxShadow: 'var(--shadow-md)',
         },
       }}
     />
+  )
+}
+
+// ─── 6b. CountUp & WordStreamText (Batch A) ─────────────────────────────────
+export function CountUp({
+  value,
+  formatter,
+  durationMs = 520,
+}: {
+  value: number
+  formatter: (val: number) => string
+  durationMs?: number
+}) {
+  const { canAnimate, tier } = usePerfTier()
+  const reducedMotion = useReducedMotion()
+  const isAnimated = shouldAnimateMotion(canAnimate, tier, reducedMotion)
+  const [display, setDisplay] = useState(value)
+  const prevRef = useRef(value)
+
+  useEffect(() => {
+    if (!isAnimated) {
+      setDisplay(value)
+      prevRef.current = value
+      return
+    }
+    const startVal = prevRef.current
+    const diff = value - startVal
+    if (Math.abs(diff) < 0.01) {
+      setDisplay(value)
+      return
+    }
+    let rafId = 0
+    const start = performance.now()
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs)
+      setDisplay(startVal + diff * (1 - Math.pow(1 - t, 3)))
+      if (t < 1) rafId = requestAnimationFrame(tick)
+      else prevRef.current = value
+    }
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [value, durationMs, isAnimated])
+
+  return <span>{formatter(display)}</span>
+}
+
+export function WordStreamText({
+  text,
+  speedMs = 28,
+  skipLabel,
+  className = '',
+}: {
+  text: string
+  speedMs?: number
+  skipLabel?: string
+  className?: string
+}) {
+  const { canAnimate, tier } = usePerfTier()
+  const reducedMotion = useReducedMotion()
+  const isAnimated = shouldAnimateMotion(canAnimate, tier, reducedMotion)
+  const words = text.split(/(\s+)/)
+  const [visibleCount, setVisibleCount] = useState(() => (isAnimated ? 1 : words.length))
+
+  useEffect(() => {
+    if (!isAnimated) {
+      setVisibleCount(words.length)
+      return
+    }
+    setVisibleCount(1)
+    const timer = window.setInterval(() => {
+      setVisibleCount((prev) => {
+        if (prev >= words.length) {
+          window.clearInterval(timer)
+          return prev
+        }
+        return prev + 1
+      })
+    }, speedMs)
+    return () => window.clearInterval(timer)
+  }, [text, speedMs, words.length, isAnimated])
+
+  const isStreaming = isAnimated && visibleCount < words.length
+  return (
+    <div className={className}>
+      <p className="whitespace-pre-line leading-relaxed">
+        {words.slice(0, visibleCount).join('')}
+        {isStreaming && (
+          <span
+            aria-hidden="true"
+            className="inline-block w-1.5 h-4 ml-1 align-middle bg-hk-primary animate-pulse rounded-sm"
+          />
+        )}
+      </p>
+      {isStreaming && skipLabel && (
+        <button
+          type="button"
+          onClick={() => setVisibleCount(words.length)}
+          className="mt-1.5 text-xs font-medium text-hk-primary hover:underline"
+        >
+          {skipLabel}
+        </button>
+      )}
+    </div>
   )
 }
 

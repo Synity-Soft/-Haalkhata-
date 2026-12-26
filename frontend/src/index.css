@@ -5,6 +5,50 @@
 
 @layer base {
   :root {
+    color-scheme: light;
+
+    /* Haalkhata RGB & Surface Design Tokens (Light) */
+    --bg-rgb: 250 247 239;
+    --surface-rgb: 255 253 248;
+    --surface2-rgb: 242 235 221;
+    --primary-rgb: 217 173 53;
+    --primary-hover-rgb: 201 155 37;
+    --primary-text-rgb: 44 29 17;
+    --text-rgb: 56 39 25;
+    --muted-rgb: 117 102 87;
+    --border-rgb: 230 220 203;
+    --success-rgb: 57 134 90;
+    --warning-rgb: 197 138 40;
+    --danger-rgb: 185 74 66;
+
+    --background: #FAF7EF;
+    --surface: #FFFDF8;
+    --surface-secondary: #F2EBDD;
+    --surface-elevated: #FFFFFF;
+    --surface-glass: rgba(255, 253, 248, 0.84);
+    --surface-glass-strong: rgba(255, 253, 248, 0.94);
+    --primary: #D9AD35;
+    --primary-hover: #C99B25;
+    --primary-soft: rgba(217, 173, 53, 0.14);
+    --primary-text: #2C1D11;
+    --text-primary: #382719;
+    --border-strong: rgba(56, 39, 25, 0.18);
+    --success-soft: rgba(57, 134, 90, 0.14);
+    --warning-soft: rgba(197, 138, 40, 0.15);
+    --danger-soft: rgba(185, 74, 66, 0.13);
+    --focus-ring: #C99B25;
+    --focus-halo: rgba(217, 173, 53, 0.25);
+
+    --shadow-sm: 0 2px 8px rgba(56, 39, 25, 0.05);
+    --shadow-md: 0 10px 28px rgba(56, 39, 25, 0.08), 0 2px 6px rgba(56, 39, 25, 0.04);
+    --shadow-lg: 0 20px 48px rgba(56, 39, 25, 0.12), 0 4px 12px rgba(56, 39, 25, 0.05);
+    --shadow-glass: 0 12px 32px rgba(56, 39, 25, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+
+    --ambient-1: rgba(217, 173, 53, 0.12);
+    --ambient-2: rgba(197, 138, 40, 0.07);
+    --scrollbar-track: #F2EBDD;
+    --scrollbar-thumb: #C6B7A0;
+
     /* Centralized Theme Tokens (Light) */
     --color-background: #FAF6E9;
     --color-background-secondary: #F3EBD9;
@@ -38,7 +82,52 @@
     --color-assistant: #8B5CF6;
   }
 
-  .dark {
+  .dark,
+  [data-theme='dark'] {
+    color-scheme: dark;
+
+    /* Haalkhata RGB & Surface Design Tokens (Dark) */
+    --bg-rgb: 27 27 27;
+    --surface-rgb: 36 36 36;
+    --surface2-rgb: 45 45 45;
+    --primary-rgb: 230 184 76;
+    --primary-hover-rgb: 242 201 104;
+    --primary-text-rgb: 27 27 27;
+    --text-rgb: 245 242 235;
+    --muted-rgb: 179 172 161;
+    --border-rgb: 56 56 56;
+    --success-rgb: 106 208 145;
+    --warning-rgb: 240 178 79;
+    --danger-rgb: 242 123 114;
+
+    --background: #1B1B1B;
+    --surface: #242424;
+    --surface-secondary: #2D2D2D;
+    --surface-elevated: #333333;
+    --surface-glass: rgba(34, 34, 34, 0.86);
+    --surface-glass-strong: rgba(40, 40, 40, 0.94);
+    --primary: #E6B84C;
+    --primary-hover: #F2C968;
+    --primary-soft: rgba(230, 184, 76, 0.16);
+    --primary-text: #1B1B1B;
+    --text-primary: #F5F2EB;
+    --border-strong: rgba(245, 242, 235, 0.2);
+    --success-soft: rgba(106, 208, 145, 0.16);
+    --warning-soft: rgba(240, 178, 79, 0.16);
+    --danger-soft: rgba(242, 123, 114, 0.16);
+    --focus-ring: #F2C968;
+    --focus-halo: rgba(230, 184, 76, 0.28);
+
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.42);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.34);
+    --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.65), 0 4px 16px rgba(0, 0, 0, 0.42);
+    --shadow-glass: 0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+    --ambient-1: rgba(230, 184, 76, 0.09);
+    --ambient-2: rgba(106, 208, 145, 0.06);
+    --scrollbar-track: #1B1B1B;
+    --scrollbar-thumb: #454545;
+
     /* Centralized Theme Tokens (Dark) */
     --color-background: #251C16;
     --color-background-secondary: #30241B;
@@ -77,26 +166,40 @@
   }
 
   html {
+    font-family: 'Hind Siliguri', 'Plus Jakarta Sans', system-ui, sans-serif;
     scroll-behavior: smooth;
     font-size: 16px;
     -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    overflow-x: clip;
   }
 
   body {
     background-color: var(--color-background);
     color: var(--color-text);
-    transition: background-color 150ms ease, color 150ms ease;
+    transition:
+      background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms cubic-bezier(0.22, 1, 0.36, 1);
     @apply font-sans antialiased;
     min-height: 100dvh;
     font-size: 1rem;
     line-height: 1.55;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4 {
+    line-height: 1.2;
+    letter-spacing: -0.01em;
   }
 
   ::selection {
     background-color: rgba(213, 170, 54, 0.3);
   }
 
-  .dark body {
+  .dark body,
+  [data-theme='dark'] body {
     background-color: var(--color-background);
     color: var(--color-text);
   }
@@ -108,8 +211,10 @@
   }
 
   /* Focus visible accessibility outline */
-  :focus-visible {
-    @apply outline-2 outline-offset-2 outline-brand-yellow;
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--focus-halo);
   }
 
   /* Recharts Tooltip styling - crystal clear high-contrast in light & dark mode */
@@ -136,7 +241,8 @@
     font-weight: 600 !important;
   }
 
-  .dark .recharts-default-tooltip {
+  .dark .recharts-default-tooltip,
+  [data-theme='dark'] .recharts-default-tooltip {
     background-color: var(--color-elevated) !important;
     border: 1px solid var(--color-border) !important;
     color: var(--color-text) !important;
@@ -153,8 +259,37 @@
       animation-duration: 0.001ms !important;
       animation-iteration-count: 1 !important;
       transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
     }
+    .hk-ambient-b { animation: none !important; }
   }
+}
+
+@keyframes hkAmbientDriftB {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(-24px, 20px, 0) rotate(8deg); }
+}
+
+@keyframes hkShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+  background: transparent;
+  border: none;
+  padding: 0;
+  max-width: min(94vw, 680px);
+  max-height: 90dvh;
+  color: var(--text-primary);
+}
+
+dialog::backdrop {
+  background: rgba(15, 15, 15, 0.68);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 @layer components {
@@ -212,9 +347,76 @@
   .perf-contain {
     contain: layout paint;
   }
+
+  /* Liquid glass & elevated surfaces (Batch A) */
+  .liquid-glass {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
+  }
+
+  @supports (backdrop-filter: blur(12px)) {
+    .liquid-glass {
+      background-color: var(--surface-glass);
+      backdrop-filter: blur(14px) saturate(135%);
+      -webkit-backdrop-filter: blur(14px) saturate(135%);
+      box-shadow: var(--shadow-glass);
+    }
+  }
+
+  .liquid-glass-strong {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+  }
+
+  @supports (backdrop-filter: blur(16px)) {
+    .liquid-glass-strong {
+      background-color: var(--surface-glass-strong);
+      backdrop-filter: blur(18px) saturate(140%);
+      -webkit-backdrop-filter: blur(18px) saturate(140%);
+      box-shadow: var(--shadow-glass);
+    }
+  }
+
+  .hk-ambient-b {
+    animation: hkAmbientDriftB 28s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .hk-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 0%, rgba(217, 173, 53, 0.14) 50%, transparent 100%);
+    animation: hkShimmer 1.6s ease-in-out infinite;
+  }
+
+  .hk-input:user-invalid { border-color: var(--danger); }
+  .hk-input:user-valid { border-color: var(--success); }
 }
 
 @layer utilities {
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .visually-hidden:where(:not(:focus-within, :active)) {
+    position: absolute !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    width: 1px !important;
+    height: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: nowrap !important;
+  }
   /* Safe area insets for mobile & iOS notch */
   .pb-safe {
     padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));

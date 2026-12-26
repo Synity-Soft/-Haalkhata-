@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
-  ShoppingBasket,
   Sun,
   Moon,
   Monitor,
@@ -18,7 +17,6 @@ import {
   Clock,
   Package,
   CheckCircle2,
-  AlertTriangle,
   CreditCard,
   ArrowRight,
   X,
@@ -30,6 +28,7 @@ import { useShopContext } from '@/hooks/useShopContext'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { useAuth } from '@/context/AuthContext'
 import { useBatches, useProducts, useCredits } from '@/db/hooks'
+import { usePerfTier } from '@/lib/perf'
 import { ProfileModal } from '@/components/profile/ProfileModal'
 
 interface HeaderProps {
@@ -44,8 +43,10 @@ export function Header({ onMenuClick }: HeaderProps) {
   const { t, lang, setLang } = useLang()
   const { theme, setTheme, isDark } = useTheme()
   const { currentShop, shops, setCurrentShop, isSyncing, lastSyncAt } = useShopContext()
-  const { user, sessionMode, logout } = useAuth()
+  const { user, logout } = useAuth()
   const isOnline = useOnlineStatus()
+  const { canAnimate, tier } = usePerfTier()
+  const isAnimated = canAnimate && tier !== 'low'
 
   const [shopDropdownOpen, setShopDropdownOpen] = useState(false)
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false)
@@ -63,7 +64,7 @@ export function Header({ onMenuClick }: HeaderProps) {
   const products = useProducts(currentShop?.id || '', user?.id) || []
   const credits = useCredits(currentShop?.id || '', user?.id) || []
 
-  // Close dropdowns on outside click
+  // Close dropdowns on outside click or Escape key
   useEffect(() => {
     function handleClick(e: MouseEvent) {
       if (shopRef.current && !shopRef.current.contains(e.target as Node)) {
@@ -76,8 +77,19 @@ export function Header({ onMenuClick }: HeaderProps) {
         setNotifDropdownOpen(false)
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setShopDropdownOpen(false)
+        setThemeDropdownOpen(false)
+        setNotifDropdownOpen(false)
+      }
+    }
     document.addEventListener('mousedown', handleClick)
-    return () => document.removeEventListener('mousedown', handleClick)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClick)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
   }, [])
 
   // Calculate live notifications
@@ -194,63 +206,63 @@ export function Header({ onMenuClick }: HeaderProps) {
 
   return (
     <>
-      <header
-        className={cn(
-          'sticky top-0 z-40 w-full h-14',
-          'bg-card text-text',
-          'border-b border-border',
-          'shadow-card'
-        )}
-      >
-        <div className="h-full flex items-center gap-2 px-3 md:px-4">
+      <header className="sticky top-0 z-30 w-full px-3 sm:px-5 lg:px-6 pt-3 pb-2 pointer-events-none">
+        <div
+          className={cn(
+            'liquid-glass pointer-events-auto rounded-full px-2.5 sm:px-4 py-1.5',
+            'min-h-[54px] flex items-center gap-1.5 sm:gap-2.5 text-hk-text'
+          )}
+        >
           {/* Mobile: hamburger */}
           <button
+            type="button"
             onClick={onMenuClick}
-            aria-label="Open menu"
-            className={cn(
-              'lg:hidden w-10 h-10 flex items-center justify-center rounded-xl',
-              'text-brand-brown',
-              'hover:bg-brand-cream/60 transition-colors'
-            )}
+            aria-label={lang === 'bn' ? 'মেনু খুলুন' : 'Open menu'}
+            className="lg:hidden min-w-[48px] min-h-[48px] -ml-1 flex items-center justify-center rounded-full text-hk-text hover:bg-hk-surface2 transition-colors shrink-0"
           >
             <Menu className="w-5 h-5" />
           </button>
 
-          {/* Logo with Link to Home (Mobile & Tablet, since Sidebar has desktop logo) */}
+          {/* Logo with Link to Home (Mobile & Tablet, since Sidebar renders desktop brand) */}
           <Link
             to="/"
             className="flex items-center gap-1.5 shrink-0 hover:opacity-90 active:scale-95 transition-all group lg:hidden"
             title={lang === 'bn' ? 'হোমপেজে যান' : 'Go to Home'}
           >
             <img src="/logo.png" alt="হালখাতা" className="w-8 h-8 object-contain group-hover:scale-105 transition-transform" />
-            <span className="text-lg font-extrabold text-brand-brown dark:text-brand-cream hidden xs:block leading-none">
+            <span className="text-base sm:text-lg font-extrabold text-hk-text hidden xs:block leading-none">
               {lang === 'bn' ? 'হালখাতা' : 'Haalkhata'}
             </span>
           </Link>
 
-          {/* Shop Location & Branch selector — desktop/tablet */}
-          <div ref={shopRef} className="relative hidden sm:block ml-2 lg:ml-3">
+          {/* Shop Location & Branch selector */}
+          <div ref={shopRef} className="relative hidden sm:block lg:ml-1">
             <button
-              onClick={() => setShopDropdownOpen((p) => !p)}
+              type="button"
+              onClick={() => {
+                setShopDropdownOpen((p) => !p)
+                setThemeDropdownOpen(false)
+                setNotifDropdownOpen(false)
+              }}
+              aria-expanded={shopDropdownOpen}
+              aria-haspopup="menu"
               className={cn(
-                'flex items-center gap-2 px-3 py-1.5 rounded-xl',
-                'border border-border',
-                'bg-background-secondary',
-                'text-sm text-text',
-                'hover:border-accent transition-colors',
-                'max-w-[240px]'
+                'flex items-center gap-2 px-3.5 py-1.5 rounded-full min-h-[40px]',
+                'border border-hk-border bg-hk-surface2/80',
+                'text-sm text-hk-text hover:border-hk-primary/60 transition-colors',
+                'max-w-[250px]'
               )}
               title={lang === 'bn' ? 'দোকানের বর্তমান শাখা ও অন্যান্য শাখা' : 'Current Shop Location & Branches'}
             >
-              <MapPin className="w-4 h-4 text-accent shrink-0" />
+              <MapPin className="w-4 h-4 text-hk-primary shrink-0" />
               <span className="truncate font-semibold text-xs sm:text-sm">
                 {lang === 'bn'
-                  ? (currentShop?.name || '৯/এ, ধানমন্ডি')
-                  : (currentShop?.nameEn || currentShop?.name || '9/A, Dhanmondi')}
+                  ? (currentShop?.name || 'দোকানের শাখা')
+                  : (currentShop?.nameEn || currentShop?.name || 'Store Branch')}
               </span>
               <ChevronDown
                 className={cn(
-                  'w-3.5 h-3.5 text-text-secondary transition-transform shrink-0',
+                  'w-3.5 h-3.5 text-hk-muted transition-transform shrink-0',
                   shopDropdownOpen && 'rotate-180'
                 )}
               />
@@ -259,15 +271,15 @@ export function Header({ onMenuClick }: HeaderProps) {
             {shopDropdownOpen && (
               <div
                 className={cn(
-                  'absolute top-full left-0 mt-1 w-64 rounded-2xl overflow-hidden',
-                  'bg-elevated text-text',
-                  'border border-border',
-                  'shadow-card-elevated z-50 animate-in fade-in duration-150'
+                  'absolute top-full left-0 mt-2 w-64 rounded-hk-lg overflow-hidden',
+                  'bg-hk-surface text-hk-text',
+                  'border border-hk-border',
+                  'shadow-hk-lg z-50'
                 )}
               >
-                <div className="px-3.5 py-2 text-xs font-bold text-accent uppercase tracking-wider border-b border-border bg-background-secondary flex items-center justify-between">
+                <div className="px-3.5 py-2 text-xs font-bold text-hk-primary uppercase tracking-wider border-b border-hk-border bg-hk-surface2/80 flex items-center justify-between">
                   <span>{lang === 'bn' ? 'দোকানের শাখাসমূহ' : 'Store Branches'}</span>
-                  <span className="text-[10px] text-brand-brown/50 dark:text-brand-cream/50">
+                  <span className="text-[10px] text-hk-muted">
                     {shops.length} {lang === 'bn' ? 'টি শাখা' : 'branches'}
                   </span>
                 </div>
@@ -276,23 +288,24 @@ export function Header({ onMenuClick }: HeaderProps) {
                   {shops.map((shop) => (
                     <button
                       key={shop.id}
+                      type="button"
                       onClick={() => {
                         setCurrentShop(shop)
                         setShopDropdownOpen(false)
                       }}
                       className={cn(
-                        'w-full flex items-start gap-3 px-3.5 py-2.5 text-sm text-left transition-colors',
+                        'w-full flex items-start gap-3 px-3.5 py-2.5 text-sm text-left transition-colors min-h-[44px]',
                         shop.id === currentShop?.id
-                          ? 'text-brand-orange font-bold bg-brand-cream/60 dark:bg-white/10'
-                          : 'text-brand-brown dark:text-brand-cream hover:bg-brand-cream/40 dark:hover:bg-white/5'
+                          ? 'text-hk-primaryText font-bold bg-hk-primary/20'
+                          : 'text-hk-text hover:bg-hk-surface2/70'
                       )}
                     >
-                      <MapPin className="w-4 h-4 shrink-0 text-brand-orange mt-0.5" />
+                      <MapPin className="w-4 h-4 shrink-0 text-hk-primary mt-0.5" />
                       <div className="min-w-0">
                         <div className="font-semibold truncate">
                           {lang === 'bn' ? shop.name : (shop.nameEn || shop.name)}
                         </div>
-                        <div className="text-[11px] opacity-60 truncate">
+                        <div className="text-[11px] opacity-65 truncate">
                           {shop.address || shop.location || (lang === 'bn' ? 'ঢাকা, বাংলাদেশ' : 'Dhaka, Bangladesh')}
                         </div>
                       </div>
@@ -301,14 +314,15 @@ export function Header({ onMenuClick }: HeaderProps) {
                 </div>
 
                 {/* Add new branch shortcut */}
-                <div className="p-2 border-t border-border bg-background-secondary">
+                <div className="p-2 border-t border-hk-border bg-hk-surface2/70">
                   <button
+                    type="button"
                     onClick={() => {
                       setShopDropdownOpen(false)
                       setProfileModalTab('branches')
                       setProfileModalOpen(true)
                     }}
-                    className="w-full py-1.5 px-3 rounded-xl text-xs font-bold text-accent bg-card border border-border hover:bg-accent hover:text-[#493522] transition-all flex items-center justify-center gap-1.5"
+                    className="w-full min-h-[44px] py-1.5 px-3 rounded-full text-xs font-bold text-hk-text bg-hk-surface border border-hk-border hover:bg-hk-primary hover:text-hk-primaryText transition-all flex items-center justify-center gap-1.5"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{lang === 'bn' ? '+ নতুন শাখা যোগ করুন' : '+ Add New Branch'}</span>
@@ -323,27 +337,27 @@ export function Header({ onMenuClick }: HeaderProps) {
 
           {/* Sync status — desktop only */}
           {syncLabel && (
-            <div className="hidden lg:flex items-center gap-1.5 text-xs text-text-secondary mr-2">
+            <div className="hidden lg:flex items-center gap-1.5 text-xs text-hk-muted mr-1">
               <RefreshCw
-                className={cn('w-3.5 h-3.5', isSyncing && 'animate-spin text-accent')}
+                className={cn('w-3.5 h-3.5', isSyncing && isAnimated && 'animate-spin text-hk-primary')}
               />
               <span>{syncLabel}</span>
             </div>
           )}
 
           {/* Online/offline indicator */}
-          <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-background-secondary border border-border text-xs font-medium shrink-0">
+          <div className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-hk-surface2/80 border border-hk-border text-xs font-medium shrink-0">
             {isOnline ? (
               <>
-                <Wifi className="w-3.5 h-3.5 text-success" />
-                <span className="text-success hidden sm:inline font-semibold">
+                <Wifi className="w-3.5 h-3.5 text-hk-success" />
+                <span className="text-hk-success hidden sm:inline font-semibold">
                   {lang === 'bn' ? 'অনলাইন' : 'Online'}
                 </span>
               </>
             ) : (
               <>
-                <WifiOff className="w-3.5 h-3.5 text-danger" />
-                <span className="text-danger hidden sm:inline font-semibold">
+                <WifiOff className="w-3.5 h-3.5 text-hk-danger" />
+                <span className="text-hk-danger hidden sm:inline font-semibold">
                   {lang === 'bn' ? 'অফলাইন' : 'Offline'}
                 </span>
               </>
@@ -351,16 +365,17 @@ export function Header({ onMenuClick }: HeaderProps) {
           </div>
 
           {/* Language selector */}
-          <div className="flex rounded-xl overflow-hidden border border-border bg-background-secondary shrink-0">
+          <div className="flex rounded-full overflow-hidden border border-hk-border bg-hk-surface2/80 shrink-0">
             {(['bn', 'en'] as const).map((l) => (
               <button
                 key={l}
+                type="button"
                 onClick={() => setLang(l)}
                 className={cn(
-                  'px-2.5 py-1 text-xs font-bold transition-colors',
+                  'px-2.5 min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-[36px] text-xs font-bold transition-colors',
                   lang === l
-                    ? 'bg-accent text-[#493522]'
-                    : 'text-text-secondary hover:bg-card'
+                    ? 'bg-hk-primary text-hk-primaryText'
+                    : 'text-hk-muted hover:text-hk-text hover:bg-hk-surface/70'
                 )}
               >
                 {l === 'bn' ? 'BN' : 'EN'}
@@ -371,40 +386,44 @@ export function Header({ onMenuClick }: HeaderProps) {
           {/* Theme switcher */}
           <div ref={themeRef} className="relative shrink-0">
             <button
-              onClick={() => setThemeDropdownOpen((p) => !p)}
-              aria-label="Change theme"
+              type="button"
+              onClick={() => {
+                setThemeDropdownOpen((p) => !p)
+                setShopDropdownOpen(false)
+                setNotifDropdownOpen(false)
+              }}
+              aria-label={lang === 'bn' ? 'থিম পরিবর্তন করুন' : 'Change theme'}
+              aria-expanded={themeDropdownOpen}
               className={cn(
-                'w-9 h-9 flex items-center justify-center rounded-xl',
-                'text-text',
-                'border border-border bg-background-secondary',
-                'hover:border-accent transition-colors'
+                'min-w-[48px] min-h-[48px] lg:min-w-[40px] lg:min-h-[40px] flex items-center justify-center rounded-full',
+                'text-hk-text border border-hk-border bg-hk-surface2/80',
+                'hover:border-hk-primary/60 transition-colors'
               )}
             >
-              {isDark ? <Moon className="w-4 h-4 text-accent" /> : <Sun className="w-4 h-4 text-accent" />}
+              {isDark ? <Moon className="w-4 h-4 text-hk-primary" /> : <Sun className="w-4 h-4 text-hk-primary" />}
             </button>
 
             {themeDropdownOpen && (
               <div
                 className={cn(
-                  'absolute top-full right-0 mt-1 w-36 rounded-xl overflow-hidden',
-                  'bg-elevated text-text',
-                  'border border-border',
-                  'shadow-card-elevated z-50 animate-in fade-in duration-150'
+                  'absolute top-full right-0 mt-2 w-40 rounded-hk-md overflow-hidden',
+                  'bg-hk-surface text-hk-text border border-hk-border shadow-hk-lg z-50'
                 )}
               >
                 {themeOptions.map((opt) => (
                   <button
                     key={opt.value}
+                    type="button"
                     onClick={() => {
                       setTheme(opt.value)
                       setThemeDropdownOpen(false)
                     }}
                     className={cn(
-                      'w-full flex items-center gap-2.5 px-3 py-2 text-sm',
-                      'hover:bg-brand-cream dark:hover:bg-white/10 transition-colors',
+                      'w-full flex items-center gap-2.5 px-3.5 min-h-[44px] text-sm',
+                      'hover:bg-hk-surface2 transition-colors',
                       theme === opt.value
-                        ? 'text-brand-orange font-semibold'
-                        : 'text-brand-brown dark:text-brand-cream'
+                        ? 'text-hk-primary font-bold bg-hk-primary/10'
+                        : 'text-hk-text'
                     )}
                   >
                     {opt.icon}
@@ -418,18 +437,28 @@ export function Header({ onMenuClick }: HeaderProps) {
           {/* Notification bell & Dropdown */}
           <div ref={notifRef} className="relative shrink-0">
             <button
-              onClick={() => setNotifDropdownOpen((p) => !p)}
+              type="button"
+              onClick={() => {
+                setNotifDropdownOpen((p) => !p)
+                setShopDropdownOpen(false)
+                setThemeDropdownOpen(false)
+              }}
               aria-label={lang === 'bn' ? 'নোটিফিকেশন' : 'Notifications'}
+              aria-expanded={notifDropdownOpen}
               className={cn(
-                'relative w-9 h-9 flex items-center justify-center rounded-xl',
-                'text-text',
-                'border border-border bg-background-secondary',
-                'hover:border-accent transition-colors'
+                'relative min-w-[48px] min-h-[48px] lg:min-w-[40px] lg:min-h-[40px] flex items-center justify-center rounded-full',
+                'text-hk-text border border-hk-border bg-hk-surface2/80',
+                'hover:border-hk-primary/60 transition-colors'
               )}
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-accent text-[#493522] text-[9px] font-bold flex items-center justify-center leading-none shadow-sm animate-pulse">
+                <span
+                  className={cn(
+                    'absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-hk-danger text-[#FFFDF8] text-[10px] font-bold flex items-center justify-center leading-none shadow-sm',
+                    isAnimated && 'animate-pulse'
+                  )}
+                >
                   {unreadCount > 9 ? '9+' : unreadCount}
                 </span>
               )}
@@ -439,38 +468,39 @@ export function Header({ onMenuClick }: HeaderProps) {
             {notifDropdownOpen && (
               <div
                 className={cn(
-                  'fixed inset-x-3 top-16 sm:absolute sm:inset-auto sm:top-full sm:right-0 sm:mt-1.5 sm:w-96 rounded-2xl overflow-hidden',
-                  'bg-elevated text-text',
-                  'border border-border',
-                  'shadow-card-elevated z-50 animate-in fade-in slide-in-from-top-2 duration-150'
+                  'fixed inset-x-3 top-20 sm:absolute sm:inset-auto sm:top-full sm:right-0 sm:mt-2 sm:w-96 rounded-hk-lg overflow-hidden',
+                  'bg-hk-surface text-hk-text border border-hk-border shadow-hk-lg z-50'
                 )}
               >
                 {/* Notification Header */}
-                <div className="p-3.5 border-b border-border bg-background-secondary flex items-center justify-between">
+                <div className="p-3.5 border-b border-hk-border bg-hk-surface2/80 flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-accent" />
-                    <span className="text-xs font-bold text-text">
+                    <Bell className="w-4 h-4 text-hk-primary" />
+                    <span className="text-xs font-bold text-hk-text">
                       {lang === 'bn' ? 'সতর্কবার্তা ও নোটিফিকেশন' : 'Alerts & Notifications'}
                     </span>
                     {unreadCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-accent text-[#493522]">
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-hk-primary text-hk-primaryText">
                         {unreadCount}
                       </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     {unreadCount > 0 && (
                       <button
+                        type="button"
                         onClick={markAllAsRead}
-                        className="text-[11px] font-bold text-brand-orange hover:underline focus:outline-none"
+                        className="text-[11px] font-bold text-hk-primary hover:underline px-2 py-1"
                       >
                         {lang === 'bn' ? 'সব পঠিত' : 'Mark all read'}
                       </button>
                     )}
                     <button
+                      type="button"
                       onClick={() => setNotifDropdownOpen(false)}
-                      className="w-6 h-6 rounded-lg flex items-center justify-center text-brand-brown/60 dark:text-brand-cream/60 hover:bg-amber-100 dark:hover:bg-white/10"
+                      aria-label={t.common.close}
+                      className="min-w-[48px] min-h-[48px] lg:min-w-[40px] lg:min-h-[40px] -my-1.5 -mr-1.5 rounded-full flex items-center justify-center text-hk-muted hover:text-hk-text hover:bg-hk-surface"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -478,17 +508,18 @@ export function Header({ onMenuClick }: HeaderProps) {
                 </div>
 
                 {/* Notification Items List */}
-                <div className="max-h-80 overflow-y-auto divide-y divide-amber-100/60 dark:divide-amber-900/20">
+                <div className="max-h-80 overflow-y-auto divide-y divide-hk-border/60">
                   {notifications.map((item) => (
-                    <div
+                    <button
                       key={item.id}
+                      type="button"
                       onClick={() => {
                         setNotifDropdownOpen(false)
                         navigate(item.link)
                       }}
                       className={cn(
-                        'p-3 hover:bg-amber-50/60 dark:hover:bg-white/5 cursor-pointer transition-colors flex items-start gap-3',
-                        !readNotifIds.includes(item.id) && item.type !== 'system' && 'bg-amber-50/40 dark:bg-white/[0.04]'
+                        'w-full text-left p-3 hover:bg-hk-surface2/60 transition-colors flex items-start gap-3',
+                        !readNotifIds.includes(item.id) && item.type !== 'system' && 'bg-hk-primary/5'
                       )}
                     >
                       <div
@@ -519,28 +550,28 @@ export function Header({ onMenuClick }: HeaderProps) {
                       </div>
 
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs font-bold text-brand-brown dark:text-brand-cream line-clamp-1">
+                        <div className="text-xs font-bold text-hk-text line-clamp-1">
                           {item.title}
                         </div>
-                        <div className="text-[11px] text-brand-brown/70 dark:text-brand-cream/70 line-clamp-1 mt-0.5">
+                        <div className="text-[11px] text-hk-muted line-clamp-1 mt-0.5">
                           {item.desc}
                         </div>
                       </div>
 
-                      <div className="shrink-0 flex items-center gap-1 text-[10px] font-semibold text-brand-orange mt-0.5">
+                      <div className="shrink-0 flex items-center gap-1 text-[10px] font-semibold text-hk-primary mt-0.5">
                         <span>{item.time}</span>
                         <ArrowRight className="w-3 h-3" />
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
 
                 {/* Footer action */}
-                <div className="p-2 border-t border-amber-100 dark:border-amber-900/40 bg-amber-50/40 dark:bg-black/20 text-center">
+                <div className="p-2 border-t border-hk-border bg-hk-surface2/60 text-center">
                   <Link
                     to="/reports"
                     onClick={() => setNotifDropdownOpen(false)}
-                    className="text-xs font-bold text-brand-brown/70 dark:text-brand-cream/70 hover:text-brand-orange transition-colors inline-block py-1"
+                    className="text-xs font-bold text-hk-muted hover:text-hk-primary transition-colors inline-block py-1.5"
                   >
                     {lang === 'bn' ? 'সকল রিপোর্ট ও পরিসংখ্যান দেখুন →' : 'View Full Reports & Analytics →'}
                   </Link>
@@ -551,39 +582,37 @@ export function Header({ onMenuClick }: HeaderProps) {
 
           {/* User profile & Logout */}
           {user && (
-            <div className="flex items-center gap-1.5 pl-1.5 border-l border-border shrink-0">
+            <div className="flex items-center gap-1.5 pl-1.5 border-l border-hk-border shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setProfileModalTab('profile')
                   setProfileModalOpen(true)
                 }}
-                className="flex items-center gap-1.5 text-left hover:opacity-85 transition-opacity"
+                className="flex items-center gap-1.5 text-left hover:opacity-85 transition-opacity min-w-[48px] min-h-[48px] lg:min-w-0 lg:min-h-[40px] justify-center"
                 title={lang === 'bn' ? 'মালিকের প্রোফাইল ও শাখা' : 'Owner Profile & Branches'}
               >
                 <div className="hidden lg:flex flex-col text-right">
-                  <span className="text-xs font-bold text-text leading-tight">
+                  <span className="text-xs font-bold text-hk-text leading-tight">
                     {user.fullName || user.username}
                   </span>
-                  <span className="text-[10px] text-accent font-medium">
+                  <span className="text-[10px] text-hk-primary font-medium">
                     @{user.username}
                   </span>
                 </div>
-                <div
-                  className="w-9 h-9 rounded-xl bg-background-secondary border border-border flex items-center justify-center text-text shadow-sm"
-                >
+                <div className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-hk-surface2 border border-hk-border flex items-center justify-center text-hk-text shadow-hk-sm">
                   <User className="w-4 h-4" />
                 </div>
               </button>
 
               <button
+                type="button"
                 onClick={logout}
                 title={t.auth.logout}
                 aria-label={t.auth.logout}
                 className={cn(
-                  'w-9 h-9 flex items-center justify-center rounded-xl',
-                  'text-red-600 dark:text-red-400',
-                  'border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/30',
+                  'min-w-[48px] min-h-[48px] lg:min-w-[40px] lg:min-h-[40px] flex items-center justify-center rounded-full',
+                  'text-hk-danger border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/30',
                   'hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors'
                 )}
               >

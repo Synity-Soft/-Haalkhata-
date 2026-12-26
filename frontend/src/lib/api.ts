@@ -170,6 +170,15 @@ export interface DashboardSummaryResponse {
   gross_profit_bdt?: number
   cash_sales_bdt?: number
   top_selling_products?: DashboardTopProduct[]
+  customer_dues_total_bdt?: number
+  customer_dues_opening_bdt?: number
+  customer_dues_subsequent_bdt?: number
+  supplier_dues_total_bdt?: number
+  supplier_dues_opening_bdt?: number
+  expenses_period_bdt?: number
+  expenses_total_bdt?: number
+  expenses_opening_bdt?: number
+  business_start_date?: string | null
 }
 
 // 2. Outlet Inventory
@@ -650,6 +659,195 @@ export interface StarterAssortmentApplyResponse {
   items: AppliedProductSummary[]
 }
 
+// 8. Hybrid Financial Ledger & Opening Balances Schemas
+export interface CustomerCreditApiItem {
+  credit_id: string
+  outlet_id: string
+  customer_name: string
+  customer_phone?: string | null
+  original_amount_bdt: number
+  paid_amount_bdt: number
+  remaining_amount_bdt: number
+  description?: string | null
+  due_date?: string | null
+  is_paid: boolean
+  is_opening_balance: boolean
+  opening_balance_date?: string | null
+  last_sms_sent_at?: string | null
+  sms_count: number
+  version: number
+  created_at: string
+  updated_at: string
+  paid_at?: string | null
+}
+
+export interface CustomerCreditListApiResponse {
+  success: boolean
+  outlet_id: string
+  outlet_name: string
+  total_outstanding_bdt: number
+  opening_outstanding_bdt: number
+  subsequent_outstanding_bdt: number
+  unpaid_count: number
+  total_count: number
+  items: CustomerCreditApiItem[]
+}
+
+export interface SupplierDueApiItem {
+  due_id: string
+  outlet_id: string
+  supplier_name: string
+  company_name: string
+  supplier_phone?: string | null
+  amount_bdt: number
+  paid_amount_bdt: number
+  remaining_amount_bdt: number
+  due_date?: string | null
+  status: 'unpaid' | 'partial' | 'paid' | string
+  is_opening_balance: boolean
+  opening_balance_date?: string | null
+  note?: string | null
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface SupplierDueListApiResponse {
+  success: boolean
+  outlet_id: string
+  outlet_name: string
+  total_payable_bdt: number
+  opening_payable_bdt: number
+  subsequent_payable_bdt: number
+  unpaid_count: number
+  total_count: number
+  items: SupplierDueApiItem[]
+}
+
+export interface ExpenseApiItem {
+  expense_id: string
+  outlet_id: string
+  category: string
+  title: string
+  amount_bdt: number
+  expense_date: string
+  is_opening_balance: boolean
+  note?: string | null
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ExpenseListApiResponse {
+  success: boolean
+  outlet_id: string
+  outlet_name: string
+  total_expenses_bdt: number
+  opening_expenses_bdt: number
+  subsequent_expenses_bdt: number
+  total_count: number
+  items: ExpenseApiItem[]
+}
+
+export interface LedgerSummaryApiResponse {
+  success: boolean
+  outlet_id: string
+  outlet_name: string
+  business_start_date?: string | null
+  customer_dues_total_bdt: number
+  customer_dues_opening_bdt: number
+  customer_dues_subsequent_bdt: number
+  unpaid_customer_credits_count: number
+  highest_debtor?: {
+    customer_name: string
+    outstanding_bdt: number
+    is_opening_balance: boolean
+  } | null
+  supplier_dues_total_bdt: number
+  supplier_dues_opening_bdt: number
+  supplier_dues_subsequent_bdt: number
+  unpaid_supplier_dues_count: number
+  expenses_total_bdt: number
+  expenses_opening_bdt: number
+  expenses_subsequent_bdt: number
+  server_timestamp: string
+}
+
+export interface OpeningBalancesApiRequest {
+  idempotency_key: string
+  business_start_date?: string | null
+  opening_stocks?: Array<{
+    product_name: string
+    product_name_bn?: string | null
+    category?: string
+    unit?: string
+    quantity: number
+    purchase_cost_bdt: number | string
+    selling_price_bdt: number | string
+    expiry_date: string
+    reorder_point?: number
+  }>
+  opening_customer_credits?: Array<{
+    customer_name: string
+    customer_phone?: string | null
+    amount_bdt: number | string
+    description?: string | null
+    due_date?: string | null
+  }>
+  opening_supplier_dues?: Array<{
+    supplier_name: string
+    company_name: string
+    supplier_phone?: string | null
+    amount_bdt: number | string
+    due_date?: string | null
+    note?: string | null
+  }>
+}
+
+export interface LedgerSyncOperationApi {
+  operation_id: string
+  entity_type: 'customer_credit' | 'supplier_due' | 'expense'
+  action: 'create' | 'pay'
+  idempotency_key: string
+  target_id?: string | null
+  expected_version?: number | null
+  payload: Record<string, unknown>
+}
+
+export interface LedgerSyncResponseApi {
+  success: boolean
+  outlet_id: string
+  synced_count: number
+  conflict_count: number
+  failed_count: number
+  results: Array<{
+    operation_id: string
+    entity_type: string
+    action: string
+    idempotency_key: string
+    status: 'SYNCED' | 'CONFLICT' | 'FAILED'
+    idempotent_replay: boolean
+    entity_id?: string | null
+    error?: string | null
+    server_record?: Record<string, unknown> | null
+  }>
+  summary: LedgerSummaryApiResponse
+}
+
+export interface AIHealthResponse {
+  status: string
+  backend_available: boolean
+  ai_service_initialized: boolean
+  gemini_configured: boolean
+  gemini_reachable?: boolean | null
+  gemini_status: string
+  deterministic_fallback_ready: boolean
+  chat_endpoint: string
+  model: string
+  mcp_server: string
+  error?: string | null
+}
+
 // ─── API Client Methods ─────────────────────────────────────────────────────
 
 export const api = {
@@ -807,11 +1005,176 @@ export const api = {
         business_size?: string
         has_refrigeration?: boolean
         initial_budget_bdt?: number | null
+        business_start_date?: string | null
         role: string
         is_primary: boolean
       }>
     }>('/api/auth/branches')
   },
+
+  addBranch: (data: {
+    name: string
+    country?: string
+    district?: string
+    city?: string
+    zone_id?: string
+    area?: string
+    area_type?: string
+    business_size?: string
+    has_refrigeration?: boolean
+  }) => {
+    return request<{ success: boolean; outlet_id: string; outlet_name: string }>(
+      '/api/auth/branches',
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    )
+  },
+
+  quarantineExpiryBatch: (batchId: string, outletId: string) => {
+    const q = new URLSearchParams({ outlet_id: outletId })
+    return request<{
+      success: boolean
+      batch_id: string
+      outlet_id: string
+      wasted_quantity: number
+      wastage_value_bdt?: number
+      batch_status: string
+    }>(`/api/v1/expiry/batches/${encodeURIComponent(batchId)}/quarantine?${q.toString()}`, {
+      method: 'POST',
+    })
+  },
+
+  ledgerSummary: (outletId: string) =>
+    request<LedgerSummaryApiResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/ledger/summary`),
+
+  outletCredits: (outletId: string) =>
+    request<CustomerCreditListApiResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/credits`),
+
+  createCredit: (
+    outletId: string,
+    data: {
+      idempotency_key: string
+      customer_name: string
+      customer_phone?: string | null
+      amount_bdt: number | string
+      description?: string | null
+      due_date?: string | null
+      is_opening_balance?: boolean
+      opening_balance_date?: string | null
+    }
+  ) =>
+    request<{ success: boolean; idempotent_replay: boolean; item: CustomerCreditApiItem }>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/credits`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+
+  payCredit: (
+    outletId: string,
+    creditId: string,
+    data: {
+      idempotency_key: string
+      amount_bdt: number | string
+      expected_version?: number
+      note?: string
+    }
+  ) =>
+    request<{ success: boolean; idempotent_replay: boolean; item: CustomerCreditApiItem }>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/credits/${encodeURIComponent(creditId)}/pay`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+
+  logCreditSms: (outletId: string, creditId: string, customerPhone?: string) =>
+    request<{ success: boolean; idempotent_replay: boolean; item: CustomerCreditApiItem }>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/credits/${encodeURIComponent(creditId)}/sms`,
+      { method: 'POST', body: JSON.stringify({ customer_phone: customerPhone }) }
+    ),
+
+  outletSupplierDues: (outletId: string) =>
+    request<SupplierDueListApiResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/supplier-dues`),
+
+  createSupplierDue: (
+    outletId: string,
+    data: {
+      idempotency_key: string
+      supplier_name: string
+      company_name: string
+      supplier_phone?: string | null
+      amount_bdt: number | string
+      due_date?: string | null
+      is_opening_balance?: boolean
+      opening_balance_date?: string | null
+      note?: string | null
+    }
+  ) =>
+    request<{ success: boolean; idempotent_replay: boolean; item: SupplierDueApiItem }>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/supplier-dues`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+
+  paySupplierDue: (
+    outletId: string,
+    dueId: string,
+    data: {
+      idempotency_key: string
+      amount_bdt: number | string
+      expected_version?: number
+      note?: string
+    }
+  ) =>
+    request<{ success: boolean; idempotent_replay: boolean; item: SupplierDueApiItem }>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/supplier-dues/${encodeURIComponent(dueId)}/pay`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+
+  outletExpenses: (outletId: string) =>
+    request<ExpenseListApiResponse>(`/api/v1/outlets/${encodeURIComponent(outletId)}/expenses`),
+
+  createExpense: (
+    outletId: string,
+    data: {
+      idempotency_key: string
+      category: string
+      title: string
+      amount_bdt: number | string
+      expense_date?: string | null
+      is_opening_balance?: boolean
+      note?: string | null
+    }
+  ) =>
+    request<{ success: boolean; idempotent_replay: boolean; item: ExpenseApiItem }>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/expenses`,
+      { method: 'POST', body: JSON.stringify(data) }
+    ),
+
+  applyOpeningBalances: (outletId: string, data: OpeningBalancesApiRequest) =>
+    request<{
+      success: boolean
+      idempotent_replay: boolean
+      outlet_id: string
+      business_start_date: string
+      created_products_count: number
+      created_batches_count: number
+      created_credits_count: number
+      created_supplier_dues_count: number
+      opening_customer_dues_bdt: number
+      opening_supplier_dues_bdt: number
+      onboarding_completed: boolean
+      onboarding_status: string
+    }>(`/api/v1/outlets/${encodeURIComponent(outletId)}/opening-balances`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  syncLedger: (outletId: string, operations: LedgerSyncOperationApi[]) =>
+    request<LedgerSyncResponseApi>(
+      `/api/v1/outlets/${encodeURIComponent(outletId)}/ledger/sync`,
+      { method: 'POST', body: JSON.stringify({ operations }) }
+    ),
+
+  aiHealth: (probe = false) =>
+    request<AIHealthResponse>(`/api/ai/health${probe ? '?probe=true' : ''}`),
 
   completeOnboarding: () => {
     return request<any>('/api/auth/onboarding/complete', {
@@ -850,7 +1213,9 @@ export const api = {
       tools_used: string[]
       outlet_id: string
       outlet_name?: string
-      provider?: 'gemini_live' | 'deterministic_mcp'
+      provider?: 'gemini_live' | 'deterministic_mcp' | 'error'
+      data_verified?: boolean
+      gemini_configured?: boolean
       error?: string
     }>('/api/ai/chat', {
       method: 'POST',

@@ -99,5 +99,15 @@ describe('Visible UI Migration — Production Integrity & Theme Guards', () => {
 
     const assistant = readSrc('src/pages/Assistant.tsx')
     expect(assistant).toContain('100dvh')
+    expect(assistant).toContain('bg-hk-primary text-hk-primaryText')
+
+    const onboardingExisting = readSrc('src/pages/OnboardingExisting.tsx')
+    expect(onboardingExisting).toContain('bg-hk-primary text-hk-primaryText')
+
+    const purchase = readSrc('src/pages/Purchase.tsx')
+    expect(purchase).toContain('bg-brand-yellow text-[#493522]')
+
+    const credit = readSrc('src/pages/Credit.tsx')
+    expect(credit).toContain('bg-brand-yellow text-[#493522]')
   })
 })

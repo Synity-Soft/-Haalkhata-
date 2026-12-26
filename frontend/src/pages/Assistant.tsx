@@ -761,7 +761,7 @@ export default function Assistant() {
               key={idx}
               type="button"
               onClick={() => handleSendMessage(qText)}
-              className="text-xs px-3 py-1.5 rounded-full bg-white dark:bg-[#1f130a] border border-amber-300 hover:bg-brand-yellow hover:text-brand-brown text-brand-brown dark:text-brand-cream font-medium whitespace-nowrap transition-colors shadow-sm"
+              className="text-xs px-3 py-1.5 rounded-full bg-hk-surface border border-hk-border hover:bg-hk-primary hover:text-hk-primaryText text-hk-text font-medium whitespace-nowrap transition-colors shadow-hk-sm"
             >
               {qText}
             </button>
@@ -770,7 +770,7 @@ export default function Assistant() {
       </div>
 
       {/* Messages Scroll Area */}
-      <Card className="flex-1 overflow-y-auto p-4 space-y-4 bg-white/70 dark:bg-[#1a0f07]/80">
+      <Card className="flex-1 overflow-y-auto p-4 space-y-4 bg-hk-surface/90">
         {messages.map((msg) => {
           const isUser = msg.role === 'user'
 
@@ -780,24 +780,24 @@ export default function Assistant() {
               className={`flex items-start gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
             >
               {!isUser && (
-                <div className="w-8 h-8 rounded-xl bg-brand-yellow flex items-center justify-center text-brand-brown font-bold flex-shrink-0 shadow-sm">
+                <div className="w-8 h-8 rounded-xl bg-hk-primary flex items-center justify-center text-hk-primaryText font-bold flex-shrink-0 shadow-hk-sm">
                   <Bot className="w-4 h-4" />
                 </div>
               )}
 
               <div
-                className={`max-w-[85%] sm:max-w-[75%] rounded-2xl p-3.5 text-sm shadow-sm ${
+                className={`max-w-[85%] sm:max-w-[75%] rounded-2xl p-3.5 text-sm shadow-hk-sm ${
                   isUser
-                    ? 'bg-brand-yellow text-brand-brown rounded-tr-none font-medium'
-                    : 'bg-white dark:bg-[#28180d] text-brand-brown dark:text-brand-cream border border-[#F0D080]/40 rounded-tl-none'
+                    ? 'bg-hk-primary text-hk-primaryText rounded-tr-none font-medium'
+                    : 'bg-hk-surface2 text-hk-text border border-hk-border rounded-tl-none'
                 }`}
               >
                 <div className="whitespace-pre-line leading-relaxed">{msg.content}</div>
                 <div
                   className={`text-[10px] mt-1.5 ${
                     isUser
-                      ? 'text-brand-brown/60 text-right'
-                      : 'text-brand-brown/50 dark:text-brand-cream/50'
+                      ? 'text-hk-primaryText/75 text-right'
+                      : 'text-hk-muted'
                   }`}
                 >
                   {format(new Date(msg.timestamp), 'hh:mm a')}
@@ -805,7 +805,7 @@ export default function Assistant() {
               </div>
 
               {isUser && (
-                <div className="w-8 h-8 rounded-xl bg-brand-orange flex items-center justify-center text-white font-bold flex-shrink-0 shadow-sm">
+                <div className="w-8 h-8 rounded-xl bg-brand-orange flex items-center justify-center text-white font-bold flex-shrink-0 shadow-hk-sm">
                   <User className="w-4 h-4" />
                 </div>
               )}
@@ -815,8 +815,8 @@ export default function Assistant() {
 
         {/* Loading Indicator */}
         {loading && (
-          <div className="flex items-center gap-2 p-3 rounded-2xl bg-white dark:bg-[#28180d] border border-purple-200 dark:border-purple-900/40 w-fit">
-            <span className="text-xs text-brand-brown/70 dark:text-brand-cream/70 font-medium">
+          <div className="flex items-center gap-2 p-3 rounded-2xl bg-hk-surface2 border border-hk-border w-fit">
+            <span className="text-xs text-hk-muted font-medium">
               {t.assistant.thinking}
             </span>
             <ThinkingDots />
@@ -853,13 +853,13 @@ export default function Assistant() {
           onChange={(e) => setInputText(e.target.value)}
           placeholder={lang === 'bn' ? 'কো-পাইলটকে বাংলায় বা ইংরেজিতে প্রশ্ন করুন...' : 'Ask Copilot in Bangla or English...'}
           disabled={loading}
-          className="flex-1 px-4 py-3 rounded-2xl border border-[#F0D080] dark:border-[#4D2A00] bg-white dark:bg-[#1a0f07] text-sm text-brand-brown dark:text-brand-cream focus:outline-none focus:ring-2 focus:ring-brand-yellow shadow-sm"
+          className="flex-1 min-h-[48px] px-4 py-3 rounded-2xl border border-hk-border bg-hk-surface text-sm text-hk-text focus:outline-none focus:ring-2 focus:ring-hk-primary shadow-hk-sm"
         />
 
         <Button
           type="submit"
           disabled={!inputText.trim() || loading}
-          className="h-12 px-5 bg-brand-yellow hover:bg-brand-orange text-brand-brown rounded-2xl flex items-center justify-center shadow-sm"
+          className="h-12 px-5 bg-hk-primary hover:bg-hk-primaryHover text-hk-primaryText rounded-2xl flex items-center justify-center shadow-hk-sm"
         >
           <Send className="w-4 h-4" />
         </Button>

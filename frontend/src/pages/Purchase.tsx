@@ -308,7 +308,7 @@ export default function Purchase() {
           }}
           className={`flex items-center gap-2.5 px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm transition-all duration-200 shadow-sm border ${
             reorderFilterActive && mainTab === 'suggestions'
-              ? 'bg-brand-yellow text-brand-brown border-brand-orange ring-2 ring-brand-orange/40 shadow-md scale-[1.02]'
+              ? 'bg-brand-yellow text-[#493522] border-brand-orange ring-2 ring-brand-orange/40 shadow-md scale-[1.02]'
               : 'bg-brand-yellow/20 hover:bg-brand-yellow/40 text-brand-brown dark:text-brand-cream border-brand-yellow/60'
           }`}
         >
@@ -321,7 +321,7 @@ export default function Purchase() {
             className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider transition-colors ${
               reorderFilterActive
                 ? 'bg-brand-brown text-white'
-                : 'bg-brand-yellow/60 text-brand-brown'
+                : 'bg-brand-yellow/60 text-[#493522]'
             }`}
           >
             {reorderFilterActive ? (lang === 'bn' ? 'সক্রিয়' : 'ON') : (lang === 'bn' ? 'ক্লিক করুন' : 'VIEW')}
@@ -335,7 +335,7 @@ export default function Purchase() {
           onClick={() => setMainTab('suggestions')}
           className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition-all ${
             mainTab === 'suggestions'
-              ? 'bg-brand-yellow text-brand-brown shadow-sm'
+              ? 'bg-brand-yellow text-[#493522] shadow-sm'
               : 'text-text-secondary hover:text-text hover:bg-background-secondary'
           }`}
         >
@@ -347,7 +347,7 @@ export default function Purchase() {
           onClick={() => setMainTab('distributors')}
           className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition-all ${
             mainTab === 'distributors'
-              ? 'bg-brand-yellow text-brand-brown shadow-sm'
+              ? 'bg-brand-yellow text-[#493522] shadow-sm'
               : 'text-text-secondary hover:text-text hover:bg-background-secondary'
           }`}
         >
@@ -362,7 +362,7 @@ export default function Purchase() {
           onClick={() => setMainTab('comparison')}
           className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 whitespace-nowrap transition-all ${
             mainTab === 'comparison'
-              ? 'bg-brand-yellow text-brand-brown shadow-sm'
+              ? 'bg-brand-yellow text-[#493522] shadow-sm'
               : 'text-text-secondary hover:text-text hover:bg-background-secondary'
           }`}
         >
@@ -386,7 +386,7 @@ export default function Purchase() {
                   <h3 className="font-bold text-base text-brand-brown dark:text-brand-cream">
                     {lang === 'bn' ? 'পুনরায় অর্ডার করার পূর্ণাঙ্গ তালিকা' : 'Fast Reorder Checklist'}
                   </h3>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-brand-yellow font-bold text-brand-brown">
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-brand-yellow font-bold text-[#493522]">
                     {itemsNeedingOrder.length} {lang === 'bn' ? 'আইটেম' : 'items'}
                   </span>
                 </div>
@@ -498,7 +498,7 @@ export default function Purchase() {
                       onClick={() => setPlanningPeriod(days)}
                       className={`py-2 text-xs font-bold rounded-xl transition-colors ${
                         planningPeriod === days
-                          ? 'bg-brand-yellow text-brand-brown shadow-sm'
+                          ? 'bg-brand-yellow text-[#493522] shadow-sm'
                           : 'bg-white dark:bg-[#1a0f07] border border-[#F0D080]/60 text-brand-brown/70 hover:bg-brand-cream/30'
                       }`}
                     >

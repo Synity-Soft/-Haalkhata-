@@ -615,7 +615,7 @@ export default function CreditPage() {
             <Button
               onClick={handleOpenAddModal}
               disabled={!shopId}
-              className="bg-brand-yellow hover:bg-brand-orange text-brand-brown font-bold flex items-center gap-1.5 px-4 py-2.5 rounded-xl shadow-sm text-xs sm:text-sm"
+              className="bg-brand-yellow hover:bg-brand-orange text-[#493522] font-bold flex items-center gap-1.5 px-4 py-2.5 rounded-xl shadow-sm text-xs sm:text-sm"
             >
               <Plus className="w-4 h-4" />
               <span>{t.credit.addCredit}</span>
@@ -626,7 +626,7 @@ export default function CreditPage() {
             <Button
               onClick={() => setIsAddSupplierModalOpen(true)}
               disabled={!shopId}
-              className="bg-brand-yellow hover:bg-brand-orange text-brand-brown font-bold flex items-center gap-1.5 px-4 py-2.5 rounded-xl shadow-sm text-xs sm:text-sm"
+              className="bg-brand-yellow hover:bg-brand-orange text-[#493522] font-bold flex items-center gap-1.5 px-4 py-2.5 rounded-xl shadow-sm text-xs sm:text-sm"
             >
               <Plus className="w-4 h-4" />
               <span>{lang === 'bn' ? 'নতুন ডিলার দেনা' : 'Add Supplier Due'}</span>
@@ -637,7 +637,7 @@ export default function CreditPage() {
             <Button
               onClick={() => setIsExpenseModalOpen(true)}
               disabled={!shopId}
-              className="bg-brand-yellow hover:bg-brand-orange text-brand-brown font-bold flex items-center gap-1.5 px-4 py-2.5 rounded-xl shadow-sm text-xs"
+              className="bg-brand-yellow hover:bg-brand-orange text-[#493522] font-bold flex items-center gap-1.5 px-4 py-2.5 rounded-xl shadow-sm text-xs"
             >
               <TrendingDown className="w-4 h-4 text-red-600" />
               <span>{lang === 'bn' ? 'নতুন খরচ লিখুন' : 'Add Expense'}</span>
@@ -776,7 +776,7 @@ export default function CreditPage() {
           onClick={() => setLedgerTab('customer')}
           className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap transition-all ${
             ledgerTab === 'customer'
-              ? 'bg-brand-yellow text-brand-brown shadow-sm'
+              ? 'bg-brand-yellow text-[#493522] shadow-sm'
               : 'text-text-secondary hover:text-text hover:bg-background-secondary'
           }`}
         >
@@ -791,7 +791,7 @@ export default function CreditPage() {
           onClick={() => setLedgerTab('supplier')}
           className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap transition-all ${
             ledgerTab === 'supplier'
-              ? 'bg-brand-yellow text-brand-brown shadow-sm'
+              ? 'bg-brand-yellow text-[#493522] shadow-sm'
               : 'text-text-secondary hover:text-text hover:bg-background-secondary'
           }`}
         >
@@ -806,7 +806,7 @@ export default function CreditPage() {
           onClick={() => setLedgerTab('cashbook')}
           className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap transition-all ${
             ledgerTab === 'cashbook'
-              ? 'bg-brand-yellow text-brand-brown shadow-sm'
+              ? 'bg-brand-yellow text-[#493522] shadow-sm'
               : 'text-text-secondary hover:text-text hover:bg-background-secondary'
           }`}
         >
@@ -821,7 +821,7 @@ export default function CreditPage() {
           onClick={() => setLedgerTab('statement')}
           className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap transition-all ${
             ledgerTab === 'statement'
-              ? 'bg-brand-yellow text-brand-brown shadow-sm'
+              ? 'bg-brand-yellow text-[#493522] shadow-sm'
               : 'text-text-secondary hover:text-text hover:bg-background-secondary'
           }`}
         >
@@ -842,7 +842,7 @@ export default function CreditPage() {
                   placeholder={lang === 'bn' ? 'গ্রাহকের নাম বা ফোন নম্বর খুঁজুন...' : 'Search customer name or phone...'}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-[#F0D080] dark:border-[#4D2A00] bg-white dark:bg-[#1a0f07] focus:ring-2 focus:ring-brand-yellow"
+                  className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-hk-border bg-hk-surface text-hk-text focus:ring-2 focus:ring-brand-yellow"
                 />
               </div>
 
@@ -853,8 +853,8 @@ export default function CreditPage() {
                     onClick={() => setFilterPaid(statusKey)}
                     className={`flex-1 sm:flex-none px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
                       filterPaid === statusKey
-                        ? 'bg-brand-yellow text-brand-brown shadow-sm'
-                        : 'bg-white dark:bg-[#1a0f07] text-brand-brown/70 border border-[#F0D080]/60'
+                        ? 'bg-brand-yellow text-[#493522] shadow-sm'
+                        : 'bg-hk-surface text-hk-muted border border-hk-border'
                     }`}
                   >
                     {statusKey === 'unpaid' ? (lang === 'bn' ? 'বাকি রয়েছে' : 'Unpaid') : statusKey === 'paid' ? (lang === 'bn' ? 'পরিশোধিত' : 'Paid') : (lang === 'bn' ? 'সকল' : 'All')}

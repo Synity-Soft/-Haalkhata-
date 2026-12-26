@@ -206,7 +206,7 @@ export default function OnboardingExisting() {
       <Card className="p-6 border-2 border-brand-yellow/60 bg-gradient-to-br from-amber-50/70 to-white dark:from-amber-950/25 dark:to-card space-y-5">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-brand-yellow text-brand-brown flex items-center justify-center shadow-sm">
+            <div className="w-12 h-12 rounded-2xl bg-hk-primary text-hk-primaryText flex items-center justify-center shadow-hk-sm">
               <Store className="w-6 h-6" />
             </div>
             <div>

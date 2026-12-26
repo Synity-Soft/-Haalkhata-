@@ -188,8 +188,8 @@ export default function Settings() {
             onClick={() => setLang('bn')}
             className={`py-3 px-4 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-all ${
               lang === 'bn'
-                ? 'bg-brand-yellow text-brand-brown shadow-sm ring-2 ring-brand-orange'
-                : 'bg-white dark:bg-[#1f130a] border border-[#F0D080]/60 text-brand-brown dark:text-brand-cream hover:bg-brand-cream/30'
+                ? 'bg-brand-yellow text-[#493522] shadow-sm ring-2 ring-brand-orange'
+                : 'bg-hk-surface border border-hk-border text-hk-text hover:bg-hk-surface2'
             }`}
           >
             <span>বাংলা (Bangla)</span>
@@ -200,8 +200,8 @@ export default function Settings() {
             onClick={() => setLang('en')}
             className={`py-3 px-4 rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-all ${
               lang === 'en'
-                ? 'bg-brand-yellow text-brand-brown shadow-sm ring-2 ring-brand-orange'
-                : 'bg-white dark:bg-[#1f130a] border border-[#F0D080]/60 text-brand-brown dark:text-brand-cream hover:bg-brand-cream/30'
+                ? 'bg-brand-yellow text-[#493522] shadow-sm ring-2 ring-brand-orange'
+                : 'bg-hk-surface border border-hk-border text-hk-text hover:bg-hk-surface2'
             }`}
           >
             <span>English</span>
@@ -238,8 +238,8 @@ export default function Settings() {
                 onClick={() => setTheme(mode.id as any)}
                 className={`py-3 px-3 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1.5 transition-all ${
                   isSelected
-                    ? 'bg-brand-yellow text-brand-brown shadow-sm ring-2 ring-brand-orange'
-                    : 'bg-white dark:bg-[#1f130a] border border-[#F0D080]/60 text-brand-brown dark:text-brand-cream hover:bg-brand-cream/30'
+                    ? 'bg-brand-yellow text-[#493522] shadow-sm ring-2 ring-brand-orange'
+                    : 'bg-hk-surface border border-hk-border text-hk-text hover:bg-hk-surface2'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -436,7 +436,7 @@ export default function Settings() {
           <Button
             onClick={handlePushSync}
             disabled={isSyncing}
-            className="flex-1 bg-brand-yellow hover:bg-brand-orange text-brand-brown font-bold text-xs flex items-center justify-center gap-2 py-2.5 rounded-xl shadow-sm"
+            className="flex-1 bg-brand-yellow hover:bg-brand-orange text-[#493522] font-bold text-xs flex items-center justify-center gap-2 py-2.5 rounded-xl shadow-sm"
           >
             <Send className="w-4 h-4" />
             <span>{t.settings.pushSync}</span>

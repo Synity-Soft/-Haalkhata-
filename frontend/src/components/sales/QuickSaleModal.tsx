@@ -62,7 +62,7 @@ function getBannerClass(category: string): string {
 }
 
 export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
-  const { user } = useAuth()
+  const { user, invalidateSession } = useAuth()
   const { currentShop } = useShopContext()
   const shopId = currentShop?.id || ''
   const localProducts = useProducts(shopId, user?.id) || []
@@ -103,11 +103,15 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
       const res = await api.outletInventory(auditedOutletId, { limit: 200 })
       setBackendProducts(res.items || [])
     } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSession()
+        return
+      }
       console.warn('Could not load backend inventory for QuickSaleModal:', err)
     } finally {
       setLoadingInventory(false)
     }
-  }, [auditedOutletId])
+  }, [auditedOutletId, invalidateSession])
 
   useEffect(() => {
     if (isOpen && isBackendAuth) {
@@ -507,9 +511,9 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
                         type="button"
                         onClick={() => updateQuantity(item.productId, -1)}
                         aria-label="Decrease quantity"
-                        className="w-9 h-9 rounded-full bg-hk-surface2 border border-hk-border flex items-center justify-center text-hk-text hover:border-hk-primary"
+                        className="w-12 h-12 sm:w-10 sm:h-10 rounded-full bg-hk-surface2 border border-hk-border flex items-center justify-center text-hk-text hover:border-hk-primary"
                       >
-                        <Minus className="w-3.5 h-3.5" />
+                        <Minus className="w-4 h-4" />
                       </button>
                       <span className="w-6 text-center text-xs font-extrabold text-hk-text">
                         {toBengaliDigits(item.quantity)}
@@ -518,9 +522,9 @@ export function QuickSaleModal({ isOpen, onClose }: QuickSaleModalProps) {
                         type="button"
                         onClick={() => updateQuantity(item.productId, 1)}
                         aria-label="Increase quantity"
-                        className="w-9 h-9 rounded-full bg-hk-primary flex items-center justify-center text-hk-primaryText font-bold hover:bg-hk-primaryHover"
+                        className="w-12 h-12 sm:w-10 sm:h-10 rounded-full bg-hk-primary flex items-center justify-center text-hk-primaryText font-bold hover:bg-hk-primaryHover"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus className="w-4 h-4" />
                       </button>
                     </div>
                   </div>

@@ -292,7 +292,7 @@ export default function Settings() {
                 className={`py-3 px-3 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${
                   isSelected
                     ? 'bg-brand-yellow text-[#493522] shadow-sm ring-2 ring-brand-orange'
-                    : 'bg-hk-surface dark:bg-card border border-hk-border text-hk-text hover:bg-hk-surfaceElevated'
+                    : 'bg-hk-surface dark:bg-card border border-hk-border text-hk-text hover:bg-hk-surface2'
                 }`}
               >
                 <Zap className={`w-4 h-4 ${isSelected ? 'text-[#493522]' : 'text-brand-orange'}`} />

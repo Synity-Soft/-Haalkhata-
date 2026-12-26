@@ -52,10 +52,12 @@ describe('Visible UI Migration — Production Integrity & Theme Guards', () => {
 
     const pos = readSrc('src/components/sales/QuickSaleModal.tsx')
     expect(pos).toContain('api.createSale')
+    expect(pos).toContain('invalidateSession')
     expect(pos).toContain('idempotencyKey')
     expect(pos).toContain('haalkhata:data-updated')
     expect(pos).toContain('addSale')
     expect(pos).toContain('matchMedia')
+    expect(pos).toContain('w-12 h-12')
 
     const reports = readSrc('src/pages/Reports.tsx')
     expect(reports).toContain('api.salesTrend')
@@ -91,6 +93,8 @@ describe('Visible UI Migration — Production Integrity & Theme Guards', () => {
 
     const settings = readSrc('src/pages/Settings.tsx')
     expect(settings).toContain('sm:col-span-2')
+    expect(settings).toContain('hover:bg-hk-surface2')
+    expect(settings).not.toContain('hover:bg-hk-surfaceElevated')
     expect(settings).not.toContain('bg-white border border-[#F0D080]/60 text-brand-brown')
 
     const assistant = readSrc('src/pages/Assistant.tsx')

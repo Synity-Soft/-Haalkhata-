@@ -57,7 +57,7 @@ const BD_DISTRICTS = [
 ]
 
 export default function AuthPage() {
-  const { login, register } = useAuth()
+  const { login, register, authNotice, clearAuthNotice } = useAuth()
   const { t, lang, setLang } = useLang()
   const { isDark, setTheme } = useTheme()
   const navigate = useNavigate()
@@ -365,6 +365,23 @@ export default function AuthPage() {
                 <span>{lang === 'bn' ? 'নতুন অ্যাকাউন্ট' : 'Register'}</span>
               </button>
             </div>
+
+            {/* Session Notice (e.g. Expired JWT / Re-auth Required) */}
+            {authNotice && !errorMessage && (
+              <div className="mb-4 flex items-start justify-between gap-2.5 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs sm:text-sm">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0 text-brand-orange" />
+                  <span className="font-medium">{authNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearAuthNotice}
+                  className="text-xs underline shrink-0"
+                >
+                  {lang === 'bn' ? 'বন্ধ' : 'Dismiss'}
+                </button>
+              </div>
+            )}
 
             {/* Error Message */}
             {errorMessage && (

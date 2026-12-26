@@ -20,8 +20,11 @@ import {
   Send,
 } from 'lucide-react'
 import { useLang } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
-import { addSale, addCredit } from '@/db/mutations'
+import { useOnlineStatus } from '@/hooks/useOnlineStatus'
+import { addSale, addCredit, addExpense } from '@/db/mutations'
+import { api, getAuditedOutletId } from '@/lib/api'
 import { Card, Button, Badge, Modal } from '@/components/ui'
 import { showSaveToast } from '@/components/motion'
 import { parseNaturalLanguageTransaction } from '@/mock/haalkhataFeatures'
@@ -46,8 +49,10 @@ interface SavedVoiceEntry {
 
 export function VoiceBookkeepingModal({ isOpen, onClose }: VoiceBookkeepingModalProps) {
   const { lang, formatNum, formatCurrency } = useLang()
+  const { user } = useAuth()
   const { currentShop } = useShopContext()
-  const shopId = currentShop?.id || 'shop-student-01'
+  const isOnline = useOnlineStatus()
+  const shopId = currentShop?.id || ''
 
   const [activeTab, setActiveTab] = useState<'record' | 'history'>('record')
   const [speechLang, setSpeechLang] = useState<'bn-BD' | 'en-US'>('bn-BD')
@@ -65,19 +70,8 @@ export function VoiceBookkeepingModal({ isOpen, onClose }: VoiceBookkeepingModal
   const [editExpense, setEditExpense] = useState<number>(0)
   const [editCustomer, setEditCustomer] = useState<string>('')
 
-  // Voice transaction history (persisted in session)
-  const [history, setHistory] = useState<SavedVoiceEntry[]>([
-    {
-      id: 'vh-01',
-      rawText: 'আজকে ১৫ হাজার টাকার বিক্রি হয়েছে। ৫ হাজার টাকা ক্যাশ, ১০ হাজার টাকা বাকি।',
-      totalSales: 15000,
-      cashReceived: 5000,
-      customerCredit: 10000,
-      expenseAmount: 0,
-      date: new Date().toISOString().slice(0, 10),
-      savedAt: new Date(Date.now() - 3600000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    },
-  ])
+  // Voice transaction history (session-only entries added by this user, zero seeded demo data)
+  const [history, setHistory] = useState<SavedVoiceEntry[]>([])
 
   const recognitionRef = useRef<any>(null)
 
@@ -158,54 +152,112 @@ export function VoiceBookkeepingModal({ isOpen, onClose }: VoiceBookkeepingModal
 
   // Confirm and Save into Digital Ledger
   const handleConfirmAndSave = async () => {
+    if (!shopId || !user?.id) {
+      showSaveToast(lang === 'bn' ? 'দোকান এবং ব্যবহারকারী নির্বাচন করুন' : 'Active shop and user required')
+      return
+    }
     if (editSales <= 0 && editExpense <= 0 && editCredit <= 0 && editCash <= 0) {
       showSaveToast(lang === 'bn' ? 'অনুগ্রহ করে হিসাবের পরিমাণ প্রদান করুন' : 'Please provide transaction amount')
       return
     }
 
     const now = new Date().toISOString()
+    const outletId = getAuditedOutletId(shopId)
+    const hasBackendSession = Boolean(isOnline && outletId && api.getAuthToken())
 
-    // 1. If cash sales recorded, add sale record
+    // 1. If cash sales recorded, enqueue/save sale record scoped to user & outlet
     if (editCash > 0) {
-      await addSale({
-        shopId,
-        quantity: 1,
-        pricePerUnit: editCash,
-        soldAt: now,
-        paymentMethod: 'cash',
-        totalAmount: editCash,
-      })
-    }
-
-    // 2. If customer credit recorded, add credit ledger entry
-    if (editCredit > 0) {
-      await addCredit({
-        shopId,
-        customerName: editCustomer || (lang === 'bn' ? 'ভয়েস এন্ট্রি কাস্টমার' : 'Voice Entry Customer'),
-        amount: editCredit,
-        description: `ভয়েস খতিয়ান: ${transcript.slice(0, 40)}`,
-        isPaid: false,
-        createdAt: now,
-      })
-    }
-
-    // 2b. If expense recorded, save to local expenses
-    if (editExpense > 0) {
-      try {
-        const saved = localStorage.getItem('haalkhata_expenses')
-        const currentList = saved ? JSON.parse(saved) : []
-        const newExp = {
-          id: `exp-${Date.now()}`,
+      await addSale(
+        {
           shopId,
-          title: editCustomer ? `${editCustomer} খরচ` : 'ভয়েস বুককিপিং খরচ',
-          category: 'other',
-          amount: editExpense,
-          date: now.slice(0, 10),
-          createdAt: now,
+          quantity: 1,
+          pricePerUnit: editCash,
+          soldAt: now,
+          paymentMethod: 'cash',
+          totalAmount: editCash,
+        },
+        user.id
+      )
+    }
+
+    // 2. If customer credit recorded, persist to backend when online or enqueue to user-scoped Dexie outbox
+    if (editCredit > 0) {
+      const custName = editCustomer.trim() || (lang === 'bn' ? 'ভয়েস এন্ট্রি কাস্টমার' : 'Voice Entry Customer')
+      const desc = `ভয়েস খতিয়ান: ${transcript.slice(0, 60)}`
+      if (hasBackendSession && outletId) {
+        try {
+          await api.createOutletCredit(outletId, {
+            customer_name: custName,
+            amount_bdt: editCredit,
+            description: desc,
+            idempotency_key: `voice-cred-${Date.now()}`,
+          })
+        } catch {
+          await addCredit(
+            {
+              shopId,
+              customerName: custName,
+              amount: editCredit,
+              description: desc,
+              isPaid: false,
+              createdAt: now,
+            },
+            user.id
+          )
         }
-        localStorage.setItem('haalkhata_expenses', JSON.stringify([newExp, ...currentList]))
-      } catch (e) {
-        console.warn('Failed to save voice expense to localStorage:', e)
+      } else {
+        await addCredit(
+          {
+            shopId,
+            customerName: custName,
+            amount: editCredit,
+            description: desc,
+            isPaid: false,
+            createdAt: now,
+          },
+          user.id
+        )
+      }
+    }
+
+    // 2b. If expense recorded, persist via hybrid ledger (backend when online, user-scoped Dexie outbox when offline)
+    if (editExpense > 0) {
+      const expTitle = editCustomer.trim() ? `${editCustomer.trim()} খরচ` : 'ভয়েস বুককিপিং খরচ'
+      const expDate = now.slice(0, 10)
+      if (hasBackendSession && outletId) {
+        try {
+          await api.createOutletExpense(outletId, {
+            category: 'other',
+            title: expTitle,
+            amount_bdt: editExpense,
+            expense_date: expDate,
+            idempotency_key: `voice-exp-${Date.now()}`,
+          })
+        } catch {
+          await addExpense(
+            {
+              shopId,
+              title: expTitle,
+              category: 'other',
+              amount: editExpense,
+              date: expDate,
+              createdAt: now,
+            },
+            user.id
+          )
+        }
+      } else {
+        await addExpense(
+          {
+            shopId,
+            title: expTitle,
+            category: 'other',
+            amount: editExpense,
+            date: expDate,
+            createdAt: now,
+          },
+          user.id
+        )
       }
     }
 

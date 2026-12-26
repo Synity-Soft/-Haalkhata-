@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 import { useLang } from '@/i18n'
 import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
-import { db } from '@/db/schema'
+import { api } from '@/lib/api'
 import type { Shop } from '@/types'
 
 const BD_DISTRICTS = [
@@ -46,8 +46,8 @@ interface ProfileModalProps {
 
 export function ProfileModal({ isOpen, onClose, initialTab = 'profile' }: ProfileModalProps) {
   const { lang } = useLang()
-  const { user, updateProfile } = useAuth()
-  const { shops, currentShop, setCurrentShop } = useShopContext()
+  const { user, updateProfile, refreshProfile } = useAuth()
+  const { shops, currentShop, setCurrentShop, selectShopId } = useShopContext()
 
   const [activeTab, setActiveTab] = useState<'profile' | 'branches'>(initialTab)
 
@@ -125,32 +125,38 @@ export function ProfileModal({ isOpen, onClose, initialTab = 'profile' }: Profil
       return
     }
 
+    if (!api.getAuthToken()) {
+      setBranchError(
+        lang === 'bn'
+          ? 'নতুন শাখা যোগ করতে সক্রিয় অনলাইন লগইন সেশন প্রয়োজন।'
+          : 'Online authentication is required to register a new branch.'
+      )
+      return
+    }
+
     setIsSavingBranch(true)
     try {
       const finalNameBn = branchNameBn.trim() || `${branchArea.trim()}, ${branchDistrict}`
-      const finalAddress = `${branchAddress ? branchAddress.trim() + ', ' : ''}${branchArea ? branchArea.trim() + ', ' : ''}${branchDistrict}`
+      const cleanDistrict = branchDistrict.replace(/.*\((.+)\)/, '$1').trim() || 'Dhaka'
 
-      const newShop: Shop = {
-        id: `shop-${Date.now()}`,
+      const res = await api.addBranch({
         name: finalNameBn,
-        nameEn: branchNameEn.trim() || finalNameBn,
-        address: finalAddress,
-        location: finalAddress,
-        phone: branchPhone.trim() || '',
-        areaType: branchAreaType,
+        country: 'Bangladesh',
+        district: cleanDistrict,
+        city: cleanDistrict,
         area: branchArea.trim() || finalNameBn,
-        ownerName: user?.fullName || 'Shop Owner',
-        updatedAt: new Date().toISOString(),
-        deleted: 0,
-      }
+        area_type: branchAreaType,
+      })
 
-      await db.shops.add(newShop)
-      setCurrentShop(newShop)
+      await refreshProfile()
+      if (res?.outlet_id) {
+        selectShopId(res.outlet_id)
+      }
 
       setBranchSuccess(
         lang === 'bn'
-          ? `"${newShop.name}" শাখা সফলভাবে যুক্ত ও সক্রিয় করা হয়েছে!`
-          : `Branch "${newShop.nameEn || newShop.name}" added and set as active!`
+          ? `"${finalNameBn}" শাখা সফলভাবে যুক্ত ও সক্রিয় করা হয়েছে!`
+          : `Branch "${finalNameBn}" added and set as active!`
       )
 
       // Reset form

@@ -1,8 +1,9 @@
 import { Navigate, Outlet } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
+import { api } from '@/lib/api'
 
 export function ProtectedRoute() {
-  const { isAuthenticated, isLoading } = useAuth()
+  const { isAuthenticated, isLoading, sessionMode } = useAuth()
 
   if (isLoading) {
     return (
@@ -12,7 +13,10 @@ export function ProtectedRoute() {
     )
   }
 
-  if (!isAuthenticated) {
+  const validOnline = sessionMode === 'online_verified' && Boolean(api.getAuthToken())
+  const validOffline = sessionMode === 'offline_cached'
+
+  if (!isAuthenticated || (!validOnline && !validOffline)) {
     return <Navigate to="/login" replace />
   }
 
@@ -20,7 +24,7 @@ export function ProtectedRoute() {
 }
 
 export function PublicAuthRoute() {
-  const { isAuthenticated, isLoading } = useAuth()
+  const { isAuthenticated, isLoading, sessionMode } = useAuth()
 
   if (isLoading) {
     return (
@@ -30,7 +34,10 @@ export function PublicAuthRoute() {
     )
   }
 
-  if (isAuthenticated) {
+  const validOnline = sessionMode === 'online_verified' && Boolean(api.getAuthToken())
+  const validOffline = sessionMode === 'offline_cached'
+
+  if (isAuthenticated && (validOnline || validOffline)) {
     return <Navigate to="/" replace />
   }
 

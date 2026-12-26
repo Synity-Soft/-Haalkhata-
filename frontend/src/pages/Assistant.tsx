@@ -23,32 +23,41 @@ import { useLang } from '@/i18n'
 import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
-import { useProducts, useBatches, useSales, useCredits } from '@/db/hooks'
+import { useProducts, useBatches, useSales, useCredits, useSupplierDues, useExpenses, useOutbox } from '@/db/hooks'
 import { calculateBatchRisk, calcExpiryStats } from '@/engines/expiry'
 import { calcPurchaseSuggestion } from '@/engines/purchase'
 import { getUpcomingFestivals } from '@/engines/festival'
-import { api, getAuditedOutletId, BASE_URL, ApiError } from '@/lib/api'
+import { api, getAuditedOutletId, BASE_URL, type AIHealthResponse } from '@/lib/api'
+import { getLastSyncAtForUser } from '@/lib/sync'
 import { Card, Button, SoftIcon } from '@/components/ui'
 import { getProductName } from '@/lib/utils'
 import { ThinkingDots, showSaveToast } from '@/components/motion'
-import type { ChatMessage, Product, Batch, Sale, Credit } from '@/types'
+import type { ChatMessage, Product, Batch, Credit, SupplierDue, Expense } from '@/types'
 
 export default function Assistant() {
   const { t, lang, formatNum, formatCurrency } = useLang()
-  const { user } = useAuth()
+  const { user, sessionMode, invalidateSession } = useAuth()
   const { currentShop } = useShopContext()
   const isOnline = useOnlineStatus()
 
-  const shopId = currentShop?.id || 'shop-student-01'
-  const rawProducts = useProducts(shopId) as Product[] | undefined
-  const rawBatches = useBatches(shopId) as Batch[] | undefined
-  const rawSales = useSales(shopId, 60)
-  const rawCredits = useCredits(shopId) as Credit[] | undefined
+  const shopId = currentShop?.id || ''
+  const rawProducts = useProducts(shopId, user?.id) as Product[] | undefined
+  const rawBatches = useBatches(shopId, user?.id) as Batch[] | undefined
+  const rawSales = useSales(shopId, 60, user?.id)
+  const rawCredits = useCredits(shopId, user?.id) as Credit[] | undefined
+  const rawSupplierDues = useSupplierDues(shopId, user?.id) as SupplierDue[] | undefined
+  const rawExpenses = useExpenses(shopId, user?.id) as Expense[] | undefined
+  const outboxEntries = useOutbox(user?.id, shopId) || []
 
   const products = rawProducts || []
   const batches = rawBatches || []
   const sales = rawSales || []
   const credits = rawCredits || []
+  const supplierDues = rawSupplierDues || []
+  const expenses = rawExpenses || []
+  const pendingOutboxCount = outboxEntries.filter((e) => e.status === 'PENDING' || !e.status).length
+
+  const [aiHealth, setAiHealth] = useState<AIHealthResponse | null>(null)
 
   // Voice speech recognition state
   const [isListening, setIsListening] = useState(false)
@@ -79,6 +88,25 @@ export default function Assistant() {
   useEffect(() => {
     scrollToBottom()
   }, [messages, loading])
+
+  useEffect(() => {
+    let active = true
+    if (!isOnline) {
+      setAiHealth(null)
+      return
+    }
+    api
+      .aiHealth(false)
+      .then((res) => {
+        if (active) setAiHealth(res)
+      })
+      .catch(() => {
+        if (active) setAiHealth(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [isOnline, user?.id])
 
   // Setup Web Speech Recognition
   useEffect(() => {
@@ -157,32 +185,49 @@ export default function Assistant() {
     },
   ]
 
-  // Intelligent Local Database-Connected Copilot Engine
+  // Intelligent Local Database-Connected Copilot Engine (strictly user + outlet scoped, zero mock fallbacks)
   const generateOfflineReply = (query: string): string => {
     const q = query.toLowerCase()
     const isBn = lang === 'bn' || /[অ-হ]/.test(query)
     const todayStr = new Date().toISOString().slice(0, 10)
+    const hasSyncedBefore = Boolean(getLastSyncAtForUser(user?.id))
+    const syncScopeNote =
+      !isOnline || sessionMode === 'offline_cached'
+        ? isBn
+          ? hasSyncedBefore
+            ? `\n\n*(📦 অফলাইন লোকাল ক্যাশ থেকে প্রদর্শিত${pendingOutboxCount > 0 ? ` — ${formatNum(pendingOutboxCount)}টি লোকাল পরিবর্তন সিঙ্কের অপেক্ষায়` : ''}।)*`
+            : '\n\n*(⚠️ অফলাইন/সিঙ্কবিহীন অবস্থা: কেন্দ্রীয় সার্ভার থেকে সর্বশেষ তথ্য এখনো সিঙ্ক হয়নি।)*'
+          : ''
+        : ''
 
     // 1. Question: আজকে আমার মোট বিক্রি কত? (Today's total sales)
     if (q.includes('আজকে') && (q.includes('বিক্রি') || q.includes('সেল') || q.includes('বিক্রয়') || q.includes('sales'))) {
-      const todaySales = sales.filter((s) => s.soldAt && s.soldAt.startsWith(todayStr))
+      const todaySales = sales.filter((s) => !s.deleted && s.soldAt && s.soldAt.startsWith(todayStr))
       const todayTotal = todaySales.reduce(
         (sum, s: any) => sum + Number((s.totalAmount ?? s.totalPrice ?? s.quantity * (s.pricePerUnit ?? s.unitPrice ?? 0)) || 0),
         0
       )
       const cashSales = todaySales
-        .filter((s) => s.paymentMethod === 'cash' || !s.paymentMethod)
+        .filter((s) => (s.paymentMethod || '').toLowerCase() === 'cash' || !s.paymentMethod)
         .reduce((sum, s: any) => sum + Number((s.totalAmount ?? s.totalPrice ?? s.quantity * (s.pricePerUnit ?? 0)) || 0), 0)
-      const todayCredits = credits.filter((c) => c.createdAt && c.createdAt.startsWith(todayStr))
+      const todayCredits = credits.filter((c) => !c.deleted && c.createdAt && c.createdAt.startsWith(todayStr))
       const totalCreditToday = todayCredits.reduce((sum, c) => sum + (c.amount || 0), 0)
 
-      const displayTotal = todayTotal > 0 ? todayTotal : 15000
-      const displayCash = cashSales > 0 ? cashSales : 5000
-      const displayCredit = totalCreditToday > 0 ? totalCreditToday : 10000
+      if (todaySales.length === 0 && todayCredits.length === 0) {
+        return (
+          (isBn
+            ? `📊 **আজকের বিক্রয় হিসাব (${todayStr}):**\n\nআজকে এখনো কোনো বিক্রি বা কাস্টমার বাকি রেকর্ড পাওয়া যায়নি (৳০)।`
+            : `📊 **Today's Sales Summary (${todayStr}):**\n\nNo sales or credit entries recorded locally for today (৳0).`) +
+          syncScopeNote
+        )
+      }
 
-      return isBn
-        ? `📊 **আজকের বিক্রয় হিসাব (${todayStr}):**\n\n- 💰 **মোট বিক্রি:** ৳${displayTotal.toLocaleString('bn-BD')}\n- 💵 **ক্যাশ প্রাপ্তি:** ৳${displayCash.toLocaleString('bn-BD')}\n- 📝 **কাস্টমার বাকি:** ৳${displayCredit.toLocaleString('bn-BD')}\n- 🧾 **লেনদেন সংখ্যা:** ${formatNum(Math.max(1, todaySales.length))} টি\n\n*হালখাতা এআই পরামর্শ: আজ বাকির পরিমাণ ক্যাশের চেয়ে বেশি, দ্রুত আদায়ের জন্য এসএমএস তাগাদা পাঠাতে পারেন।*`
-        : `📊 **Today's Sales Summary (${todayStr}):**\n\n- 💰 **Total Sales:** ৳${displayTotal.toLocaleString('en-US')}\n- 💵 **Cash Received:** ৳${displayCash.toLocaleString('en-US')}\n- 📝 **Customer Credit:** ৳${displayCredit.toLocaleString('en-US')}\n- 🧾 **Transactions:** ${todaySales.length || 1} transactions.`
+      return (
+        (isBn
+          ? `📊 **আজকের বিক্রয় হিসাব (${todayStr}):**\n\n- 💰 **মোট বিক্রি:** ৳${todayTotal.toLocaleString('bn-BD')}\n- 💵 **ক্যাশ প্রাপ্তি:** ৳${cashSales.toLocaleString('bn-BD')}\n- 📝 **আজকের কাস্টমার বাকি:** ৳${totalCreditToday.toLocaleString('bn-BD')}\n- 🧾 **লেনদেন সংখ্যা:** ${formatNum(todaySales.length)} টি`
+          : `📊 **Today's Sales Summary (${todayStr}):**\n\n- 💰 **Total Sales:** ৳${todayTotal.toLocaleString('en-US')}\n- 💵 **Cash Received:** ৳${cashSales.toLocaleString('en-US')}\n- 📝 **Customer Credit Today:** ৳${totalCreditToday.toLocaleString('en-US')}\n- 🧾 **Transactions:** ${todaySales.length}`) +
+        syncScopeNote
+      )
     }
 
     // 2. Question: এই মাসে সবচেয়ে বেশি বিক্রি হওয়া পণ্য কোনটি? (Top selling product this month)
@@ -191,7 +236,7 @@ export default function Assistant() {
       const volumeMap: Record<string, { qty: number; revenue: number }> = {}
 
       for (const s of sales) {
-        if (!s.productId) continue
+        if (s.deleted || !s.productId) continue
         if (!volumeMap[s.productId]) volumeMap[s.productId] = { qty: 0, revenue: 0 }
         const itemAmt = Number((s as any).totalAmount ?? (s as any).totalPrice ?? (s.quantity * (s.pricePerUnit || 0)))
         volumeMap[s.productId].qty += s.quantity || 1
@@ -199,51 +244,118 @@ export default function Assistant() {
       }
 
       const sorted = Object.entries(volumeMap)
-        .map(([id, data]) => ({ product: prodMap.get(id), ...data }))
+        .map(([id, data]) => ({ id, product: prodMap.get(id), ...data }))
+        .filter((item) => item.qty > 0 && item.product)
         .sort((a, b) => b.qty - a.qty)
         .slice(0, 3)
 
-      if (sorted.length > 0 && sorted[0].product) {
-        const top1 = sorted[0]
-        const top1Name = top1.product ? getProductName(top1.product, lang) : 'সয়াবিন তেল ৫ লিটার'
-        const top2Name = sorted[1]?.product ? getProductName(sorted[1].product, lang) : 'মিনিকেট চাল ২৫ কেজি'
-        const top3Name = sorted[2]?.product ? getProductName(sorted[2].product, lang) : 'সাদা চিনি ১ কেজি'
+      if (sorted.length > 0) {
+        const lines = sorted.map((item, idx) => {
+          const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'
+          const name = item.product ? getProductName(item.product, lang) : item.id
+          return isBn
+            ? `${idx + 1}. ${medal} **${name}** — মোট ${formatNum(item.qty)} একক (বিক্রি: ৳${item.revenue.toLocaleString('bn-BD')})`
+            : `${idx + 1}. ${medal} **${name}** — ${item.qty} units (Revenue: ৳${item.revenue.toLocaleString('en-US')})`
+        })
 
-        return isBn
-          ? `🏆 **এই মাসে সবচেয়ে বেশি বিক্রি হওয়া শীর্ষ পণ্য:**\n\n1. 🥇 **${top1Name}** — মোট ${formatNum(top1.qty)} একক (বিক্রি: ৳${top1.revenue.toLocaleString('bn-BD')})\n2. 🥈 **${top2Name}** — মোট ${formatNum(sorted[1]?.qty || 38)} একক\n3. 🥉 **${top3Name}** — মোট ${formatNum(sorted[2]?.qty || 25)} একক\n\n*সুপারিশ: শীর্ষ বিক্রিত পণ্যের মজুদ কখনো শূন্য হতে দেবেন না, ডিস্ট্রিবিউটর থেকে পর্যাপ্ত ব্যাকআপ রাখুন।*`
-          : `🏆 **Top-Selling Products This Month:**\n\n1. 🥇 **${top1Name}** — ${top1.qty} units (Revenue: ৳${top1.revenue.toLocaleString('en-US')})\n2. 🥈 **${top2Name}** — ${sorted[1]?.qty || 38} units\n3. 🥉 **${top3Name}** — ${sorted[2]?.qty || 25} units.`
+        return (
+          (isBn
+            ? `🏆 **লোকাল ডাটাবেস অনুযায়ী সর্বাধিক বিক্রিত পণ্য:**\n\n${lines.join('\n')}`
+            : `🏆 **Top-Selling Products (Local Cache):**\n\n${lines.join('\n')}`) + syncScopeNote
+        )
       }
 
-      return isBn
-        ? `🏆 **এই মাসে সবচেয়ে বেশি বিক্রি হওয়া পণ্য:**\n\n1. 🥇 **তীর সয়াবিন তেল ৫ লিটার** (মোট ৪৫ বোতল, ৳৩৬,৩৬০ বিক্রি)\n2. 🥈 **মিনিকেট চাল ২৫ কেজি বস্তা** (মোট ২৮ বস্তা, ৳৪৭,০৪০ বিক্রি)\n3. 🥉 **ফ্রেশ চিনি ১ কেজি প্যাকেট** (মোট ৭৫ প্যাকেট, ৳৯,৩০০ বিক্রি)`
-        : `🏆 **Top-Selling Products This Month:**\n\n1. 🥇 **Soybean Oil 5L** (45 units sold, ৳36,360)\n2. 🥈 **Miniket Rice 25kg** (28 sacks, ৳47,040)\n3. 🥉 **White Sugar 1kg** (75 packets, ৳9,300)`
+      return (
+        (isBn
+          ? '📊 এখনো কোনো বিক্রয় লেনদেন রেকর্ড না থাকায় শীর্ষ বিক্রিত পণ্যের তালিকা তৈরি করা যায়নি।'
+          : '📊 No sales transactions recorded yet to rank top-selling products.') + syncScopeNote
+      )
     }
 
     // 3. Question: কোন কাস্টমারের কাছে সবচেয়ে বেশি টাকা বাকি? (Highest customer credit)
     if (q.includes('কার কাছে') || q.includes('বেশি টাকা বাকি') || q.includes('বাকি কার') || q.includes('owe') || q.includes('highest credit') || q.includes('customer credit')) {
-      const unpaid = credits.filter((c) => !c.deleted && !c.isPaid).sort((a, b) => b.amount - a.amount)
-
-      if (unpaid.length > 0) {
-        const top1 = unpaid[0]
-        const top2 = unpaid[1]
-        const top3 = unpaid[2]
-
-        return isBn
-          ? `⚠️ **বর্তমানে সবচেয়ে বেশি টাকা বাকি রয়েছে:**\n\n1. 👤 **${top1.customerName}** — **৳${top1.amount.toLocaleString('bn-BD')}** ${top1.dueDate ? `(পরিশোধের তারিখ: ${top1.dueDate})` : ''}\n${
-              top2 ? `2. 👤 **${top2.customerName}** — **৳${top2.amount.toLocaleString('bn-BD')}**\n` : ''
-            }${
-              top3 ? `3. 👤 **${top3.customerName}** — **৳${top3.amount.toLocaleString('bn-BD')}**\n` : ''
-            }\n👉 *পরামর্শ: আপনি 'বাকি খাতা' থেকে এক ক্লিকে ${top1.customerName}-কে সরাসরি এসএমএস তাগাদা পাঠাতে পারেন।*`
-          : `⚠️ **Customers With Highest Outstanding Credit:**\n\n1. 👤 **${top1.customerName}** — **৳${top1.amount.toLocaleString('en-US')}** ${top1.dueDate ? `(Due: ${top1.dueDate})` : ''}\n${
-              top2 ? `2. 👤 **${top2.customerName}** — **৳${top2.amount.toLocaleString('en-US')}**\n` : ''
-            }${
-              top3 ? `3. 👤 **${top3.customerName}** — **৳${top3.amount.toLocaleString('en-US')}**\n` : ''
-            }\n👉 *Tip: Send an automated SMS reminder directly from the Credit page.*`
+      const grouped = new Map<string, { name: string; total: number; dueDate?: string; hasPending: boolean }>()
+      for (const c of credits) {
+        if (c.deleted || c.isPaid || Number(c.amount || 0) <= 0) continue
+        const key = (c.customerName || '').trim().toLowerCase()
+        if (!key) continue
+        const prev = grouped.get(key)
+        if (!prev) {
+          grouped.set(key, {
+            name: c.customerName.trim(),
+            total: Number(c.amount || 0),
+            dueDate: c.dueDate,
+            hasPending: c.syncStatus === 'PENDING',
+          })
+        } else {
+          prev.total += Number(c.amount || 0)
+          prev.hasPending = prev.hasPending || c.syncStatus === 'PENDING'
+          if (!prev.dueDate && c.dueDate) prev.dueDate = c.dueDate
+        }
       }
 
-      return isBn
-        ? 'আলহামদুলিল্লাহ! আপনার দোকানে বর্তমানে কোনো বড় বকেয়া বা খেলাপি বাকি নেই।'
-        : 'All customer credit dues are currently settled!'
+      const unpaid = Array.from(grouped.values()).sort((a, b) => b.total - a.total)
+
+      if (unpaid.length > 0) {
+        const lines = unpaid.slice(0, 3).map((entry, idx) => {
+          const pendingTag = entry.hasPending ? (isBn ? ' [পেন্ডিং সিঙ্ক]' : ' [PENDING SYNC]') : ''
+          return isBn
+            ? `${idx + 1}. 👤 **${entry.name}** — **৳${entry.total.toLocaleString('bn-BD')}**${entry.dueDate ? ` (পরিশোধের তারিখ: ${entry.dueDate})` : ''}${pendingTag}`
+            : `${idx + 1}. 👤 **${entry.name}** — **৳${entry.total.toLocaleString('en-US')}**${entry.dueDate ? ` (Due: ${entry.dueDate})` : ''}${pendingTag}`
+        })
+
+        return (
+          (isBn
+            ? `⚠️ **বর্তমানে সবচেয়ে বেশি টাকা বাকি রয়েছে:**\n\n${lines.join('\n')}\n\n👉 *পরামর্শ: আপনি 'বাকি খাতা' থেকে সরাসরি এসএমএস তাগাদা পাঠাতে পারেন।*`
+            : `⚠️ **Customers With Highest Outstanding Credit:**\n\n${lines.join('\n')}\n\n👉 *Tip: Log or send an SMS reminder from the Credit page.*`) +
+          syncScopeNote
+        )
+      }
+
+      const anyCreditsRecorded = credits.some((c) => !c.deleted)
+      if (!hasSyncedBefore && !anyCreditsRecorded) {
+        return isBn
+          ? '⚠️ আপনার লোকাল ক্যাশে এখনো কাস্টমার বাকি খাতার তথ্য সিঙ্ক হয়নি বা পাওয়া যায়নি। নির্ভুল হিসাব দেখতে অনলাইনে লগইন ও সিঙ্ক করুন।'
+          : '⚠️ Customer credit ledger has not been synced to local cache yet. Please go online and sync for verified totals.'
+      }
+
+      return (
+        (isBn
+          ? anyCreditsRecorded
+            ? '✅ বর্তমানে সব কাস্টমার বাকি পরিশোধিত (মোট বকেয়া: ৳০)।'
+            : '📒 কাস্টমার বাকি খাতায় এখনো কোনো বকেয়া এন্ট্রি নেই (৳০)।'
+          : anyCreditsRecorded
+          ? '✅ All recorded customer credits are currently settled (৳0).'
+          : '📒 No customer credit entries have been recorded yet (৳0).') + syncScopeNote
+      )
+    }
+
+    // 3b. Supplier dues / Expenses offline support
+    if (q.includes('সাপ্লায়ার') || q.includes('মহাজন') || q.includes('supplier')) {
+      const unpaidSuppliers = supplierDues.filter((d) => !d.deleted && d.status !== 'paid' && (d.remainingAmount ?? d.amount - d.paidAmount) > 0)
+      const totalSupplierDue = unpaidSuppliers.reduce(
+        (sum, d) => sum + Number(d.remainingAmount ?? Math.max(0, d.amount - d.paidAmount)),
+        0
+      )
+      return (
+        (isBn
+          ? unpaidSuppliers.length > 0
+            ? `🏭 **মহাজন/সাপ্লায়ার বাকি:** মোট **৳${totalSupplierDue.toLocaleString('bn-BD')}** (${formatNum(unpaidSuppliers.length)}টি বকেয়া)।`
+            : '🏭 বর্তমানে কোনো অপরিশোধিত মহাজন/সাপ্লায়ার বাকি পাওয়া যায়নি (৳০)।'
+          : unpaidSuppliers.length > 0
+          ? `🏭 **Supplier Payables:** Total **৳${totalSupplierDue.toLocaleString('en-US')}** across ${unpaidSuppliers.length} entries.`
+          : '🏭 No unpaid supplier payables found locally (৳0).') + syncScopeNote
+      )
+    }
+
+    if (q.includes('খরচ') || q.includes('expense')) {
+      const activeExpenses = expenses.filter((e) => !e.deleted)
+      const totalExp = activeExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0)
+      return (
+        (isBn
+          ? `💸 **দোকানের মোট খরচ (লোকাল ক্যাশ):** **৳${totalExp.toLocaleString('bn-BD')}** (${formatNum(activeExpenses.length)}টি এন্ট্রি)।`
+          : `💸 **Total Recorded Expenses (Local Cache):** **৳${totalExp.toLocaleString('en-US')}** across ${activeExpenses.length} entries.`) + syncScopeNote
+      )
     }
 
     // 4. Question: আগামী সপ্তাহে কোন পণ্যগুলো স্টক করতে হবে? (Restock next week)
@@ -395,16 +507,23 @@ export default function Assistant() {
           const currentStock = pBatches.reduce((acc, b) => acc + b.quantity, 0)
           return { product: p, currentStock }
         })
+        .filter((h) => h.currentStock > 0)
         .sort((a, b) => b.currentStock - a.currentStock)
         .slice(0, 3)
 
+      if (highStock.length === 0) {
+        return isBn
+          ? '📦 বর্তমানে অতিরিক্ত মজুদ হিসেবে কোনো পণ্য চিহ্নিত হয়নি।'
+          : '📦 No overstocked items found in local inventory.'
+      }
+
       const listStr = highStock
-        .map((h, i) => `${i + 1}. 📦 **${h.product.name}**: ${formatNum(h.currentStock)} ${h.product.unit} (অতিরিক্ত মজুদ)`)
+        .map((h, i) => `${i + 1}. 📦 **${h.product.name}**: ${formatNum(h.currentStock)} ${h.product.unit}`)
         .join('\n')
 
       return isBn
-        ? `📊 **এই পণ্যগুলোর মজুদ বর্তমানে স্বাভাবিক বিক্রির চেয়ে বেশি:**\n\n${listStr}\n\n💡 **হালখাতা এআই কৌশল:** আপনি চাইলে 'দোকান নেটওয়ার্ক (Shop Network)'-এ পার্শ্ববর্তী দোকানে সুলভ পাইকারি মূল্যে শেয়ার করে মূলধন মুক্ত করতে পারেন।`
-        : `📊 **These items currently have excessive inventory:**\n\n${listStr}\n\n💡 **Copilot Recommendation:** Broadcast to neighboring shops on the Shop Network to liquidate excess stock.`
+        ? `📊 **লোকাল ক্যাশে সর্বাধিক মজুদ থাকা পণ্যসমূহ:**\n\n${listStr}`
+        : `📊 **Highest Stocked Items (Local Cache):**\n\n${listStr}`
     }
 
     // 7. Question: ঈদের আগে আমার কোন পণ্যগুলো বেশি লাগবে? (Pre-Eid festival preparation)
@@ -484,10 +603,24 @@ export default function Assistant() {
             content += `\n\n🔍 *বিশ্লেষিত টুলস (MCP Tools Executed):* ${toolNames}`
           }
 
+          if (response.data_verified === false) {
+            content +=
+              lang === 'bn'
+                ? '\n\n⚠️ *সতর্কতা: ব্যাকএন্ড ডাটাবেস থেকে পূর্ণাঙ্গ যাচাইকরণ সম্পন্ন হয়নি।*'
+                : '\n\n⚠️ *Warning: Response could not be fully verified against backend database.*'
+          }
+
+          if (pendingOutboxCount > 0) {
+            content +=
+              lang === 'bn'
+                ? `\n\nℹ️ *লোকাল আউটবক্সে ${formatNum(pendingOutboxCount)}টি পরিবর্তন এখনো সিঙ্ক হয়নি; সার্ভারের হিসাব শুধুমাত্র সিঙ্ক হওয়া লেনদেনের ওপর ভিত্তি করে।*`
+                : `\n\nℹ️ *${pendingOutboxCount} local change(s) are pending sync; server totals reflect synced ledger records only.*`
+          }
+
           const modeBadge =
-            response.provider === 'deterministic_mcp'
-              ? '*(⚙️ মোড: ডিটারমিনিস্টিক সেন্ট্রাল এমসিপি - জেমিনি কোটা সীমাবদ্ধতা)*'
-              : '*(✨ মোড: জেমিনি এআই + সেন্ট্রাল এমসিপি)*'
+            response.provider === 'gemini' || response.provider === 'gemini_mcp'
+              ? '*(✨ মোড: জেমিনি এআই + সেন্ট্রাল এমসিপি)*'
+              : '*(⚙️ মোড: ডিটারমিনিস্টিক সেন্ট্রাল এমসিপি — Gemini কনফিগার/সক্রিয় নয় বা ফলব্যাক)*'
 
           const botMsg: ChatMessage = {
             id: `b-${Date.now()}`,
@@ -517,29 +650,29 @@ export default function Assistant() {
 
         if (status === 404) {
           errorBadge = '🔴 **[HTTP 404 Not Found] এআই সার্ভিস এন্ডপয়েন্ট পাওয়া যায়নি**'
-          explanation = `এন্ডপয়েন্ট \`/api/ai/chat\` (${BASE_URL}) সার্ভারে খুঁজে পাওয়া যায়নি।\n\n**সম্ভাব্য কারণ ও সমাধান:**\n1. লোকাল ব্যাকএন্ড সার্ভার চালু না থাকলে টার্মিনালে চালু করুন: \`python3 -m uvicorn backend.main:app --port 8000\`\n2. প্রোডাকশন রিমোট সার্ভার (Render) এ নতুন কোড ডিপ্লয় না থাকলে স্থানীয় লোকালহোস্ট API ব্যবহার করুন।`
+          explanation = `এন্ডপয়েন্ট \`/api/ai/chat\` (${BASE_URL}) সার্ভারে খুঁজে পাওয়া যায়নি।`
         } else if (status === 401) {
-          api.clearAuthToken()
-          errorBadge = '🔒 **[HTTP 401 Unauthorized] প্রমাণীকরণ প্রয়োজন বা সেশন মেয়াদোত্তীর্ণ**'
-          explanation = 'এআই কো-পাইলট ব্যবহার করার জন্য বৈধ JWT লগইন সেশন আবশ্যক। অনুগ্রহ করে আপনার অ্যাকাউন্টে পুনরায় লগইন করুন।'
-          shouldProvideLocalFallback = true
+          invalidateSession('আপনার লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে বা অবৈধ। পুনরায় লগইন করুন।')
+          errorBadge = '🔒 **[HTTP 401 Unauthorized] সেশন মেয়াদোত্তীর্ণ বা অননুমোদিত**'
+          explanation = 'এআই কো-পাইলট ও কেন্দ্রীয় ডাটাবেস ব্যবহার করতে আপনার অ্যাকাউন্টে পুনরায় লগইন করুন।'
+          shouldProvideLocalFallback = false
         } else if (status === 403) {
           errorBadge = '🚫 **[HTTP 403 Forbidden] শাখার অনুমতি নেই**'
-          explanation = `আপনার বর্তমান অ্যাকাউন্টের এই শাখা (${targetOutletId || currentShop?.id || shopId}) অ্যাক্সেস করার অনুমতি নেই। অনুগ্রহ করে আপনার অনুমোদিত শাখা নির্বাচন করুন।`
+          explanation = `আপনার বর্তমান অ্যাকাউন্টের এই শাখা (${targetOutletId || currentShop?.id || shopId}) অ্যাক্সেস করার অনুমতি নেই।`
         } else if (status >= 500) {
           errorBadge = '⚠️ **[HTTP 5xx Server Error] এআই ক্লাউড সার্ভিস সাময়িক অনুপলব্ধ**'
-          explanation = `সার্ভার বা গুগল জেমিনি এআই ক্লাউডে সাময়িক ত্রুটি হয়েছে: ${err.message}`
+          explanation = `সার্ভারে সাময়িক ত্রুটি হয়েছে: ${err.message}`
           shouldProvideLocalFallback = true
         } else {
           errorBadge = `⚠️ **সংযোগ ব্যর্থ (Network/Server Error):** ${err?.message || 'সার্ভারে সংযোগ করা সম্ভব হয়নি'}`
-          explanation = `ব্যাকএন্ড সার্ভার (${BASE_URL}) সংযোগ করা যায়নি। ব্যাকএন্ড পোর্ট 8000 চালু আছে কিনা পরীক্ষা করুন।`
+          explanation = `ব্যাকএন্ড সার্ভার (${BASE_URL}) সংযোগ করা যায়নি।`
           shouldProvideLocalFallback = true
         }
 
         let replyContent = `${errorBadge}\n\n${explanation}`
         if (shouldProvideLocalFallback) {
           const fallback = generateOfflineReply(text)
-          replyContent += `\n\n---\n*(📦 অফলাইন লোকাল ডেক্সি ইঞ্জিন বিকল্প থেকে উত্তর:)*\n\n${fallback}`
+          replyContent += `\n\n---\n*(📦 অফলাইন লোকাল ডেক্সি ক্যাশ বিকল্প থেকে উত্তর — যাচাইকৃত সার্ভার রিপোর্ট নয়):*\n\n${fallback}`
         }
 
         const botMsg: ChatMessage = {
@@ -587,23 +720,33 @@ export default function Assistant() {
         </div>
 
         <div className="flex items-center gap-1.5 text-xs">
-          {isOnline && api.getAuthToken() ? (
-            <span className="flex items-center gap-1 text-green-700 dark:text-green-400 font-semibold">
-              <Wifi className="w-3.5 h-3.5" />
-              <span>{t.dashboard.online} (Gemini AI)</span>
-            </span>
-          ) : isOnline && !api.getAuthToken() ? (
+          {isOnline && api.getAuthToken() && sessionMode === 'online_verified' ? (
+            aiHealth?.gemini_configured && aiHealth?.status === 'healthy' ? (
+              <span className="flex items-center gap-1 text-green-700 dark:text-green-400 font-semibold">
+                <Wifi className="w-3.5 h-3.5" />
+                <span>{t.dashboard.online} (Gemini AI + কেন্দ্রীয় MCP)</span>
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 text-sky-700 dark:text-sky-300 font-semibold">
+                <Wifi className="w-3.5 h-3.5" />
+                <span>
+                  {t.dashboard.online} (ডিটারমিনিস্টিক MCP
+                  {aiHealth ? ` • Gemini: ${aiHealth.gemini_status}` : ''})
+                </span>
+              </span>
+            )
+          ) : isOnline ? (
             <a
               href="/login"
               className="flex items-center gap-1 text-amber-700 dark:text-amber-400 hover:underline font-semibold bg-amber-500/10 px-2 py-0.5 rounded-lg border border-amber-300 dark:border-amber-800"
               title="কেন্দ্রীয় ক্লাউড এআই ব্যবহার করতে অনলাইন লগইন করুন"
             >
-              <span>🔒 অফলাইন মোড (অনলাইন লগইন করুন)</span>
+              <span>🔒 অফলাইন ক্যাশ / লগইন প্রয়োজন</span>
             </a>
           ) : (
             <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold">
               <WifiOff className="w-3.5 h-3.5" />
-              <span>{t.dashboard.offline} (Local Copilot)</span>
+              <span>{t.dashboard.offline} (লোকাল ক্যাশ)</span>
             </span>
           )}
         </div>

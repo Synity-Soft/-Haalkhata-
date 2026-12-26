@@ -1,18 +1,15 @@
 // Authentication context and provider for Haalkhata ERP
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react'
-import type { AuthBranch, AuthUser, Shop, ShopkeeperType } from '@/types'
+import type { AuthBranch, AuthUser, SessionMode, Shop, ShopkeeperType } from '@/types'
 import { db } from '@/db/schema'
-import { api, type StarterAssortmentApplyResponse } from '@/lib/api'
+import { api, ApiError, type StarterAssortmentApplyResponse } from '@/lib/api'
+import { clearSyncedLocalCachesForLogout, setLastSyncAtForUser } from '@/lib/sync'
 import {
   applyBackendProfileToUser,
   performApplyOnboardingSync,
   performManualOnboardingComplete,
   validateStarterApplyResponse,
 } from '@/lib/starterUi'
-
-export interface StoredUser extends AuthUser {
-  password: string
-}
 
 export interface RegisterBranchInput {
   name: string
@@ -24,6 +21,7 @@ export interface RegisterBranchInput {
   area_type?: string
   business_size?: string
   has_refrigeration?: boolean
+  business_start_date?: string
 }
 
 export interface RegisterData {
@@ -43,6 +41,7 @@ export interface RegisterData {
   business_size?: string
   has_refrigeration?: boolean
   initial_budget_bdt?: number
+  business_start_date?: string
   branches?: RegisterBranchInput[]
 }
 
@@ -58,6 +57,9 @@ export interface UpdateProfileData {
 
 interface AuthContextValue {
   user: AuthUser | null
+  sessionMode: SessionMode
+  authNotice: string | null
+  clearAuthNotice: () => void
   isAuthenticated: boolean
   isLoading: boolean
   login: (username: string, password: string) => Promise<{ success: boolean; error?: string; user?: AuthUser }>
@@ -66,61 +68,30 @@ interface AuthContextValue {
   completeOnboarding: () => Promise<{ success: boolean; error?: string }>
   refreshProfile: () => Promise<AuthUser | null>
   syncOnboardingFromApply: (applyRes: StarterAssortmentApplyResponse) => Promise<void>
+  invalidateSession: (reason?: string) => void
   logout: () => void
 }
 
 const AUTH_STORAGE_KEY = 'hb_current_user'
-const USERS_STORAGE_KEY = 'hb_registered_users'
+const CACHED_SESSIONS_KEY = 'hb_cached_sessions'
 
-const INITIAL_DEFAULT_USERS: StoredUser[] = [
-  {
-    id: 'user-owner',
-    username: 'owner',
-    password: 'password123',
-    fullName: 'Shop Owner',
-    shopName: 'হালখাতা জেনারেল স্টোর',
-    role: 'Shop Owner',
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: 'user-admin',
-    username: 'admin',
-    password: 'password123',
-    fullName: 'Shop Owner',
-    shopName: 'হালখাতা জেনারেল স্টোর',
-    role: 'Shop Owner',
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: 'user-admin-alt',
-    username: 'admin',
-    password: 'admin123',
-    fullName: 'Shop Owner',
-    shopName: 'হালখাতা জেনারেল স্টোর',
-    role: 'Shop Owner',
-    createdAt: new Date().toISOString(),
-  },
-]
-
-function getStoredUsers(): StoredUser[] {
+function getCachedSessions(): AuthUser[] {
   try {
-    const raw = localStorage.getItem(USERS_STORAGE_KEY)
-    if (!raw) {
-      localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(INITIAL_DEFAULT_USERS))
-      return INITIAL_DEFAULT_USERS
-    }
-    return JSON.parse(raw) as StoredUser[]
-  } catch (err) {
-    console.error('Failed to parse stored users:', err)
-    return INITIAL_DEFAULT_USERS
+    const raw = localStorage.getItem(CACHED_SESSIONS_KEY)
+    return raw ? (JSON.parse(raw) as AuthUser[]) : []
+  } catch {
+    return []
   }
 }
 
-function saveStoredUsers(users: StoredUser[]): void {
+function upsertCachedSession(authUser: AuthUser): void {
   try {
-    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users))
-  } catch (err) {
-    console.error('Failed to save stored users:', err)
+    const existing = getCachedSessions().filter(
+      (u) => u.username.toLowerCase() !== authUser.username.toLowerCase() && u.id !== authUser.id
+    )
+    localStorage.setItem(CACHED_SESSIONS_KEY, JSON.stringify([...existing, authUser]))
+  } catch {
+    // ignore
   }
 }
 
@@ -144,6 +115,7 @@ function mapBackendBranch(b: any): AuthBranch {
     business_size: b.business_size || undefined,
     has_refrigeration: !!b.has_refrigeration,
     initial_budget_bdt: b.initial_budget_bdt ?? null,
+    business_start_date: b.business_start_date || null,
     role: b.role || 'owner',
     is_primary: !!b.is_primary,
   }
@@ -162,102 +134,167 @@ export function getOnboardingRouteForUser(user?: AuthUser | null): string {
   return '/'
 }
 
+async function cacheBranchesToDexie(branches: AuthBranch[], phone: string, ownerName?: string) {
+  if (!branches.length) return
+  try {
+    const branchRecords: Shop[] = branches.map((b) => ({
+      id: b.outlet_id || b.id,
+      name: b.outlet_name || b.name,
+      nameEn: b.outlet_name || b.name,
+      address: [b.area, b.district].filter(Boolean).join(', '),
+      location: [b.area, b.district].filter(Boolean).join(', '),
+      phone,
+      areaType: 'mixed',
+      area: b.area || '',
+      ownerName: ownerName || 'Shop Owner',
+      updatedAt: new Date().toISOString(),
+      deleted: 0,
+    }))
+    await db.shops.clear()
+    await db.shops.bulkPut(branchRecords)
+  } catch (err) {
+    console.warn('Could not cache branches to IndexedDB:', err)
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
+  const [sessionMode, setSessionMode] = useState<SessionMode>('unauthenticated')
+  const [authNotice, setAuthNotice] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
-  // Initialize session from localStorage
+  const clearAuthNotice = () => setAuthNotice(null)
+
+  const invalidateSession = (reason?: string) => {
+    api.clearAuthToken()
+    localStorage.removeItem(AUTH_STORAGE_KEY)
+    localStorage.removeItem('hb-selected-shop-id')
+    setUser(null)
+    setSessionMode('reauth_required')
+    if (reason) {
+      setAuthNotice(reason)
+    }
+  }
+
+  // Initialize session strictly from verified JWT or explicit offline cache
   useEffect(() => {
-    try {
-      // Ensure initial demo accounts exist
-      getStoredUsers()
+    let cancelled = false
 
-      const savedUser = localStorage.getItem(AUTH_STORAGE_KEY)
-      const existingToken = api.getAuthToken()
+    async function restoreSession() {
+      try {
+        // Remove legacy un-scoped keys from older builds
+        localStorage.removeItem('hb_registered_users')
 
-      if (savedUser) {
-        const parsed = JSON.parse(savedUser) as AuthUser
-        setUser(parsed)
+        const savedUserRaw = localStorage.getItem(AUTH_STORAGE_KEY)
+        const existingToken = api.getAuthToken()
 
-        // Ensure selected branch is authorized against user's branches
-        if (parsed.branches && parsed.branches.length > 0) {
-          const authorizedIds = parsed.branches.map((b) => b.outlet_id || b.id)
-          const currentSelected = localStorage.getItem('hb-selected-shop-id')
-          if (!currentSelected || !authorizedIds.includes(currentSelected)) {
-            const primary = parsed.branches.find((b) => b.is_primary) || parsed.branches[0]
-            if (primary) {
-              localStorage.setItem('hb-selected-shop-id', primary.outlet_id || primary.id)
+        if (!savedUserRaw && !existingToken) {
+          if (!cancelled) {
+            setUser(null)
+            setSessionMode('unauthenticated')
+          }
+          return
+        }
+
+        const parsedUser = savedUserRaw ? (JSON.parse(savedUserRaw) as AuthUser) : null
+        const isBrowserOnline = typeof navigator === 'undefined' ? true : navigator.onLine
+
+        if (!existingToken) {
+          if (!isBrowserOnline && parsedUser) {
+            // Legitimate offline cached access for a previously verified session
+            if (!cancelled) {
+              setUser(parsedUser)
+              setSessionMode('offline_cached')
+            }
+          } else {
+            // Never run tokenless online sessions
+            localStorage.removeItem(AUTH_STORAGE_KEY)
+            localStorage.removeItem('hb-selected-shop-id')
+            if (!cancelled) {
+              setUser(null)
+              setSessionMode(parsedUser ? 'reauth_required' : 'unauthenticated')
+              if (parsedUser) {
+                setAuthNotice('সেশন নিশ্চিত করতে অনুগ্রহ করে পুনরায় লগইন করুন। (Please sign in online to verify your session.)')
+              }
             }
           }
+          return
         }
 
-        // If local user exists but backend JWT token is missing, attempt auto-refresh from stored credentials
-        if (!existingToken) {
-          const storedUsers = getStoredUsers()
-          const matched = storedUsers.find(
-            (u) => u.username.toLowerCase() === parsed.username.toLowerCase()
-          )
-          if (matched && matched.password) {
-            api.authLogin({ username: matched.username, password: matched.password })
-              .then((res) => {
-                if (res && res.success && res.access_token) {
-                  api.setAuthToken(res.access_token)
-                  console.info('Acquired backend JWT session on initialization for:', parsed.username)
-                  if (res.user?.branches && res.user.branches.length > 0) {
-                    const primary = res.user.branches.find((b: any) => b.is_primary) || res.user.branches[0]
-                    if (primary) {
-                      localStorage.setItem('hb-selected-shop-id', primary.outlet_id || primary.id)
-                    }
-                  }
-                }
-              })
-              .catch((err) => {
-                console.warn('Could not auto-acquire backend token on init:', err)
-              })
-          }
-        } else {
-          // If valid token exists, refresh authoritative user profile + branches from backend
-          api.authProfile()
-            .then((profile) => {
-              if (profile && profile.id) {
-                setUser((prev) =>
-                  applyBackendProfileToUser(
-                    prev,
-                    profile,
-                    mapBackendBranch,
-                    localStorage,
-                    AUTH_STORAGE_KEY
-                  )
-                )
-                const updatedBranches = Array.isArray(profile.branches)
-                  ? profile.branches.map(mapBackendBranch)
-                  : []
-                if (updatedBranches.length > 0) {
-                  const validIds = updatedBranches.map((b: AuthBranch) => b.id)
-                  const currentSelected = localStorage.getItem('hb-selected-shop-id')
-                  if (!currentSelected || !validIds.includes(currentSelected)) {
-                    const primary =
-                      updatedBranches.find((b: AuthBranch) => b.is_primary) || updatedBranches[0]
-                    if (primary) {
-                      localStorage.setItem('hb-selected-shop-id', primary.id)
-                    }
-                  }
+        if (parsedUser && !cancelled) {
+          setUser(parsedUser)
+          setSessionMode(isBrowserOnline ? 'online_verified' : 'offline_cached')
+        }
+
+        if (!isBrowserOnline) {
+          return
+        }
+
+        // Verify JWT and fetch authoritative profile from backend
+        try {
+          const profile = await api.authProfile()
+          if (cancelled) return
+          if (profile && profile.id) {
+            setUser((prev) =>
+              applyBackendProfileToUser(
+                prev || parsedUser,
+                profile,
+                mapBackendBranch,
+                localStorage,
+                AUTH_STORAGE_KEY
+              )
+            )
+            setSessionMode('online_verified')
+            setLastSyncAtForUser(profile.id, new Date())
+            const updatedBranches = Array.isArray(profile.branches)
+              ? profile.branches.map(mapBackendBranch)
+              : []
+            if (updatedBranches.length > 0) {
+              const validIds = updatedBranches.map((b: AuthBranch) => b.id)
+              const currentSelected = localStorage.getItem('hb-selected-shop-id')
+              if (!currentSelected || !validIds.includes(currentSelected)) {
+                const primary =
+                  updatedBranches.find((b: AuthBranch) => b.is_primary) || updatedBranches[0]
+                if (primary) {
+                  localStorage.setItem('hb-selected-shop-id', primary.id)
                 }
               }
-            })
-            .catch((err) => {
-              console.warn('Could not refresh profile on init:', err)
-            })
+              await cacheBranchesToDexie(updatedBranches, profile.phone || '', profile.fullName)
+            }
+          }
+        } catch (err: any) {
+          if (cancelled) return
+          if (err instanceof ApiError && err.status === 401) {
+            invalidateSession('আপনার লগইন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন। (Session expired. Please sign in again.)')
+          } else if (parsedUser) {
+            // Backend temporarily unreachable while browser reports online -> explicit offline cached state
+            setSessionMode('offline_cached')
+            setAuthNotice('সার্ভারে সংযোগ করা যাচ্ছে না — পূর্বে সিঙ্ক করা অফলাইন ক্যাশ দেখানো হচ্ছে।')
+          } else {
+            invalidateSession('অ্যাকাউন্ট প্রোফাইল যাচাই করা যায়নি। পুনরায় লগইন করুন।')
+          }
         }
+      } catch (err) {
+        console.error('Failed to restore auth session:', err)
+        if (!cancelled) {
+          setUser(null)
+          setSessionMode('unauthenticated')
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false)
       }
-    } catch (err) {
-      console.error('Failed to restore auth session:', err)
-    } finally {
-      setIsLoading(false)
+    }
+
+    restoreSession()
+    return () => {
+      cancelled = true
     }
   }, [])
 
-  const login = async (username: string, password: string): Promise<{ success: boolean; error?: string; user?: AuthUser }> => {
+  const login = async (
+    username: string,
+    password: string
+  ): Promise<{ success: boolean; error?: string; user?: AuthUser }> => {
     const cleanUsername = username.trim().toLowerCase()
     const cleanPassword = password.trim()
 
@@ -265,14 +302,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { success: false, error: 'Please enter both username and password.' }
     }
 
-    // 1. Try centralized backend authentication (enables login across any PC, phone, or browser)
+    setAuthNotice(null)
+
     try {
       const res = await api.authLogin({ username: cleanUsername, password: cleanPassword })
-      if (res && res.success && res.user) {
-        // Store backend JWT access token for authenticated API requests
-        if (res.access_token) {
-          api.setAuthToken(res.access_token)
-        }
+      if (res && res.success && res.user && res.access_token) {
+        api.setAuthToken(res.access_token)
 
         const authUser: AuthUser = {
           id: res.user.id,
@@ -286,74 +321,76 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           area: res.user.area || '',
           shopkeeper_type: res.user.shopkeeper_type || 'existing',
           onboarding_status: res.user.onboarding_status || 'completed',
-          onboarding_completed: res.user.onboarding_completed !== undefined ? !!res.user.onboarding_completed : true,
+          onboarding_completed:
+            res.user.onboarding_completed !== undefined ? !!res.user.onboarding_completed : true,
           branches: res.user.branches?.map(mapBackendBranch),
           createdAt: res.user.createdAt || res.user.created_at,
         }
 
-        // Cache non-sensitive profile locally for display without storing plaintext password
-        const currentUsers = getStoredUsers()
-        if (!currentUsers.some((u) => u.username.toLowerCase() === cleanUsername)) {
-          saveStoredUsers([...currentUsers, { ...authUser, password: '' }])
-        }
+        // Isolate synced caches when switching accounts
+        await clearSyncedLocalCachesForLogout()
+        upsertCachedSession(authUser)
 
-        // Select the primary authorized branch from the backend
         if (authUser.branches && authUser.branches.length > 0) {
-          const primaryBranch = authUser.branches.find((b: any) => b.is_primary) || authUser.branches[0]
+          const primaryBranch = authUser.branches.find((b) => b.is_primary) || authUser.branches[0]
           if (primaryBranch) {
             localStorage.setItem('hb-selected-shop-id', primaryBranch.outlet_id || primaryBranch.id)
           }
+          await cacheBranchesToDexie(authUser.branches, authUser.phone || '', authUser.fullName)
+        } else {
+          localStorage.removeItem('hb-selected-shop-id')
         }
 
+        setLastSyncAtForUser(authUser.id, new Date())
         setUser(authUser)
+        setSessionMode('online_verified')
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser))
         return { success: true, user: authUser }
-      } else if (res && res.error) {
-        // Backend returned explicit failure. Check local demo accounts before failing
-        const localUsers = getStoredUsers()
-        const localFound = localUsers.find(
-          (u) => u.username.toLowerCase() === cleanUsername && u.password === cleanPassword
-        )
-        if (!localFound) {
-          return { success: false, error: res.error || 'Invalid username or password. Please try again.' }
-        }
+      }
+
+      return {
+        success: false,
+        error: res?.error || 'Invalid username or password. Please try again.',
       }
     } catch (apiErr: any) {
-      console.warn('Backend login connection unavailable, attempting local offline login:', apiErr)
-      // Surface critical server configuration errors (e.g. 500 missing JWT_SECRET_KEY)
-      if (apiErr?.status >= 500) {
+      if (apiErr instanceof ApiError && apiErr.status >= 500) {
         return {
           success: false,
-          error: `সার্ভার কনফিগারেশন ত্রুটি (HTTP ${apiErr.status}): ${apiErr.detail || 'সার্ভার অভ্যন্তরীণ ত্রুটি। JWT_SECRET_KEY কনফিগার করা আছে কিনা পরীক্ষা করুন।'}`
+          error: `সার্ভার কনফিগারেশন ত্রুটি (HTTP ${apiErr.status}): ${apiErr.detail || 'সার্ভার অভ্যন্তরীণ ত্রুটি।'}`,
         }
       }
+      if (apiErr instanceof ApiError && apiErr.status >= 400) {
+        return {
+          success: false,
+          error: apiErr.detail || apiErr.message || 'Authentication failed.',
+        }
+      }
+
+      // Network unreachable (status === 0): only allow explicit offline resume for a previously verified account on this device
+      const cached = getCachedSessions().find(
+        (u) => u.username.toLowerCase() === cleanUsername
+      )
+      if (cached && typeof navigator !== 'undefined' && !navigator.onLine) {
+        api.clearAuthToken()
+        if (cached.branches && cached.branches.length > 0) {
+          const primary = cached.branches.find((b) => b.is_primary) || cached.branches[0]
+          if (primary) {
+            localStorage.setItem('hb-selected-shop-id', primary.outlet_id || primary.id)
+          }
+        }
+        setUser(cached)
+        setSessionMode('offline_cached')
+        setAuthNotice('অফলাইন মোড: পূর্বে সিঙ্ক করা স্থানীয় ডাটা প্রদর্শিত হচ্ছে।')
+        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(cached))
+        return { success: true, user: cached }
+      }
+
+      return {
+        success: false,
+        error:
+          'সার্ভারের সাথে সংযোগ করা যায়নি। অনলাইন লগইন বা প্রথমবার সেশন যাচাইয়ের জন্য সার্ভার সচল থাকা আবশ্যক।',
+      }
     }
-
-    // 2. Fallback to offline local storage accounts (clear token so offline accounts are not treated as authenticated backend users)
-    api.clearAuthToken()
-    const users = getStoredUsers()
-    const found = users.find(
-      (u) => u.username.toLowerCase() === cleanUsername && u.password === cleanPassword
-    )
-
-    if (!found) {
-      return { success: false, error: 'Invalid username or password. Please try again.' }
-    }
-
-    const authUser: AuthUser = {
-      id: found.id,
-      username: found.username,
-      fullName: found.fullName || found.username,
-      shopName: found.shopName || 'হালখাতা স্টোর',
-      role: found.role || 'Shop Owner',
-      phone: found.phone || '',
-      address: found.address || '',
-      createdAt: found.createdAt,
-    }
-
-    setUser(authUser)
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser))
-    return { success: true }
   }
 
   const register = async (
@@ -366,23 +403,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!cleanUsername || !cleanPassword) {
       return { success: false, error: 'Please enter both username and password.' }
     }
-
     if (cleanUsername.length < 3) {
       return { success: false, error: 'Username must be at least 3 characters long.' }
     }
-
     if (cleanPassword.length < 4) {
       return { success: false, error: 'Password must be at least 4 characters long.' }
     }
-
     if (shopkeeperType === 'new' && data.initial_budget_bdt !== undefined && data.initial_budget_bdt <= 0) {
       return { success: false, error: 'Initial budget must be greater than 0 BDT.' }
     }
 
-    // 1. Sync with centralized backend (makes account available across all devices and browsers)
-    let backendUserId: string | undefined
-    let backendUserPayload: any
-    let backendBranches: AuthBranch[] | undefined
+    setAuthNotice(null)
+
     try {
       const res = await api.authRegister({
         username: cleanUsername,
@@ -401,6 +433,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         business_size: data.business_size,
         has_refrigeration: !!data.has_refrigeration,
         initial_budget_bdt: shopkeeperType === 'new' ? data.initial_budget_bdt : undefined,
+        business_start_date: data.business_start_date,
         branches: data.branches?.map((b) => ({
           name: b.name || `${b.area || ''}, ${b.district || ''}`.trim() || 'Branch',
           country: b.country || data.country || 'Bangladesh',
@@ -411,158 +444,84 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           area_type: b.area_type || data.area_type,
           business_size: b.business_size || data.business_size,
           has_refrigeration: b.has_refrigeration ?? !!data.has_refrigeration,
+          business_start_date: b.business_start_date || data.business_start_date,
         })),
       })
-      if (res && !res.success && res.error) {
-        return { success: false, error: res.error }
+
+      if (!res || !res.success || !res.user?.id || !res.access_token) {
+        return {
+          success: false,
+          error: res?.error || 'Registration failed on server. Please try again.',
+        }
       }
-      if (res && res.success) {
-        if (res.access_token) {
-          api.setAuthToken(res.access_token)
+
+      api.setAuthToken(res.access_token)
+
+      const backendBranches: AuthBranch[] = Array.isArray(res.user.branches)
+        ? res.user.branches.map(mapBackendBranch)
+        : []
+
+      const authUser: AuthUser = {
+        id: res.user.id,
+        username: res.user.username,
+        fullName: res.user.fullName || data.fullName?.trim() || data.username.trim(),
+        shopName: res.user.shopName || data.shopName?.trim() || 'হালখাতা স্টোর',
+        role: res.user.role || 'Shop Owner',
+        phone: res.user.phone || data.phone?.trim() || '',
+        address: res.user.address || data.address?.trim() || '',
+        district: res.user.district || data.district || 'Dhaka',
+        area: res.user.area || data.area || '',
+        shopkeeper_type: res.user.shopkeeper_type || shopkeeperType,
+        onboarding_status:
+          res.user.onboarding_status ||
+          (shopkeeperType === 'new' ? 'pending_starter_kit' : 'pending_existing_stock'),
+        onboarding_completed: Boolean(res.user.onboarding_completed),
+        branches: backendBranches,
+        createdAt: res.user.createdAt || new Date().toISOString(),
+      }
+
+      // Isolate from any previous user's synced browser cache
+      await clearSyncedLocalCachesForLogout()
+      upsertCachedSession(authUser)
+
+      if (backendBranches.length > 0) {
+        const primaryBranch = backendBranches.find((b) => b.is_primary) || backendBranches[0]
+        if (primaryBranch) {
+          localStorage.setItem('hb-selected-shop-id', primaryBranch.outlet_id || primaryBranch.id)
         }
-        if (res.user?.id) {
-          backendUserId = res.user.id
-          backendUserPayload = res.user
-        }
-        if (Array.isArray(res.user?.branches) && res.user.branches.length > 0) {
-          backendBranches = res.user.branches.map(mapBackendBranch)
-        }
+        await cacheBranchesToDexie(backendBranches, authUser.phone || '', authUser.fullName)
+      } else {
+        localStorage.removeItem('hb-selected-shop-id')
+      }
+
+      setLastSyncAtForUser(authUser.id, new Date())
+      setUser(authUser)
+      setSessionMode('online_verified')
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser))
+
+      return {
+        success: true,
+        user: authUser,
+        onboardingRoute: getOnboardingRouteForUser(authUser),
       }
     } catch (apiErr: any) {
-      console.warn('Backend registration failed:', apiErr)
-      if (apiErr?.status >= 400 && apiErr?.status < 500) {
+      if (apiErr instanceof ApiError && apiErr.status >= 400 && apiErr.status < 500) {
         return {
           success: false,
           error: apiErr.detail || apiErr.message || 'Invalid registration data.',
         }
       }
-      if (apiErr?.status >= 500) {
+      if (apiErr instanceof ApiError && apiErr.status >= 500) {
         return {
           success: false,
-          error: `সার্ভার কনফিগারেশন ত্রুটি (HTTP ${apiErr.status}): ${apiErr.detail || 'সার্ভার অভ্যন্তরীণ ত্রুটি। JWT_SECRET_KEY কনফিগার করা আছে কিনা পরীক্ষা করুন।'}`
+          error: `সার্ভার কনফিগারেশন ত্রুটি (HTTP ${apiErr.status}): ${apiErr.detail || 'সার্ভার অভ্যন্তরীণ ত্রুটি।'}`,
         }
       }
-    }
-
-    const users = getStoredUsers()
-    const exists = users.some((u) => u.username.toLowerCase() === cleanUsername)
-    if (exists && !backendUserId) {
-      return { success: false, error: 'Username already taken. Please choose another username.' }
-    }
-
-    const onboardingStatus =
-      backendUserPayload?.onboarding_status ||
-      (shopkeeperType === 'new' ? 'pending_starter_kit' : 'pending_existing_stock')
-    const onboardingCompleted =
-      backendUserPayload?.onboarding_completed !== undefined
-        ? !!backendUserPayload.onboarding_completed
-        : false
-
-    const newUser: StoredUser = {
-      id: backendUserId || `user-${Date.now()}`,
-      username: data.username.trim(),
-      password: backendUserId ? '' : cleanPassword,
-      fullName: backendUserPayload?.fullName || data.fullName?.trim() || data.username.trim(),
-      shopName: backendUserPayload?.shopName || data.shopName?.trim() || 'Smart Grocery',
-      role: 'Shop Owner',
-      phone: data.phone?.trim() || '',
-      address: data.address?.trim() || (data.area && data.district ? `${data.area}, ${data.district}` : ''),
-      district: backendUserPayload?.district || data.district || 'Dhaka',
-      area: backendUserPayload?.area || data.area || '',
-      shopkeeper_type: backendUserPayload?.shopkeeper_type || shopkeeperType,
-      onboarding_status: onboardingStatus,
-      onboarding_completed: onboardingCompleted,
-      branches: backendBranches,
-      createdAt: backendUserPayload?.createdAt || new Date().toISOString(),
-    }
-
-    // Seed authorized backend branches (or offline fallback branches) into Dexie DB
-    if (backendBranches && backendBranches.length > 0) {
-      try {
-        const branchRecords: Shop[] = backendBranches.map((b: any) => ({
-          id: b.outlet_id || b.id,
-          name: b.outlet_name || b.name,
-          nameEn: b.outlet_name || b.name,
-          address: [b.area, b.district].filter(Boolean).join(', '),
-          location: [b.area, b.district].filter(Boolean).join(', '),
-          phone: data.phone?.trim() || '',
-          areaType: 'mixed',
-          area: b.area || '',
-          ownerName: newUser.fullName,
-          updatedAt: new Date().toISOString(),
-          deleted: 0,
-        }))
-
-        await Promise.all(branchRecords.map((rec) => db.shops.put(rec)))
-
-        const primaryBranch = backendBranches.find((b: any) => b.is_primary) || backendBranches[0]
-        if (primaryBranch) {
-          localStorage.setItem('hb-selected-shop-id', primaryBranch.outlet_id || primaryBranch.id)
-        }
-      } catch (err) {
-        console.warn('Could not cache backend branches to IndexedDB:', err)
+      return {
+        success: false,
+        error:
+          'সার্ভারে সংযোগ করা যায়নি। নতুন অ্যাকাউন্ট তৈরি করতে সক্রিয় সার্ভার সংযোগ প্রয়োজন। (Cannot reach server to register account.)',
       }
-    } else if (data.branches && data.branches.length > 0) {
-      try {
-        const branchRecords: Shop[] = data.branches.map((b, idx) => ({
-          id: `shop-${Date.now()}-${idx}`,
-          name: b.name || `${b.area}, ${b.district}`,
-          nameEn: `${b.area}, ${b.district}`,
-          address: `${b.area}, ${b.district}`,
-          location: `${b.area}, ${b.district}`,
-          phone: data.phone?.trim() || '',
-          areaType: 'mixed',
-          area: b.area,
-          ownerName: newUser.fullName,
-          updatedAt: new Date().toISOString(),
-          deleted: 0,
-        }))
-
-        await db.shops.bulkAdd(branchRecords)
-
-        // Select the first branch as current
-        if (branchRecords[0]) {
-          localStorage.setItem('hb-selected-shop-id', branchRecords[0].id)
-          newUser.branches = branchRecords.map(b => ({
-            id: b.id,
-            name: b.name,
-            district: b.address.split(',')[1]?.trim() || '',
-            area: b.area || b.address.split(',')[0]?.trim() || '',
-          }))
-        }
-      } catch (err) {
-        console.warn('Could not seed branches to IndexedDB:', err)
-      }
-    }
-
-    const updatedUsers = exists
-      ? users.map((u) => (u.username.toLowerCase() === cleanUsername ? newUser : u))
-      : [...users, newUser]
-    saveStoredUsers(updatedUsers)
-
-    const authUser: AuthUser = {
-      id: newUser.id,
-      username: newUser.username,
-      fullName: newUser.fullName,
-      shopName: newUser.shopName,
-      role: newUser.role,
-      phone: newUser.phone,
-      address: newUser.address,
-      district: newUser.district,
-      area: newUser.area,
-      shopkeeper_type: newUser.shopkeeper_type,
-      onboarding_status: newUser.onboarding_status,
-      onboarding_completed: newUser.onboarding_completed,
-      branches: newUser.branches,
-      createdAt: newUser.createdAt,
-    }
-
-    setUser(authUser)
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser))
-    return {
-      success: true,
-      user: authUser,
-      onboardingRoute: getOnboardingRouteForUser(authUser),
     }
   }
 
@@ -579,8 +538,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         AUTH_STORAGE_KEY
       )
       setUser(nextUser)
+      setSessionMode('online_verified')
+      upsertCachedSession(nextUser)
+      if (nextUser.branches && nextUser.branches.length > 0) {
+        await cacheBranchesToDexie(nextUser.branches, nextUser.phone || '', nextUser.fullName)
+      }
       return nextUser
-    } catch (err) {
+    } catch (err: any) {
+      if (err instanceof ApiError && err.status === 401) {
+        invalidateSession('আপনার লগইন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।')
+      }
       console.warn('Could not refresh backend user profile:', err)
       return null
     }
@@ -602,6 +569,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })
     if (syncOutcome.synchronized && syncOutcome.user) {
       setUser(syncOutcome.user)
+      upsertCachedSession(syncOutcome.user)
     }
     if (!syncOutcome.synchronized) {
       throw new Error(
@@ -622,6 +590,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })
     if (res.success && res.user) {
       setUser(res.user)
+      upsertCachedSession(res.user)
     }
     return { success: res.success, error: res.error }
   }
@@ -629,50 +598,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const updateProfile = async (data: UpdateProfileData): Promise<{ success: boolean; error?: string }> => {
     if (!user) return { success: false, error: 'No user is logged in' }
 
-    try {
-      const users = getStoredUsers()
-      const idx = users.findIndex((u) => u.id === user.id || u.username.toLowerCase() === user.username.toLowerCase())
-
-      const updatedAuthUser: AuthUser = {
-        ...user,
-        fullName: data.fullName !== undefined ? data.fullName.trim() : user.fullName,
-        shopName: data.shopName !== undefined ? data.shopName.trim() : user.shopName,
-        phone: data.phone !== undefined ? data.phone.trim() : user.phone,
-        address: data.address !== undefined ? data.address.trim() : user.address,
-      }
-
-      if (idx !== -1) {
-        users[idx] = {
-          ...users[idx],
-          fullName: updatedAuthUser.fullName,
-          shopName: updatedAuthUser.shopName,
-          phone: updatedAuthUser.phone,
-          address: updatedAuthUser.address,
-          password: data.password && data.password.trim().length >= 4 ? data.password.trim() : users[idx].password,
-        }
-        saveStoredUsers(users)
-      }
-
-      setUser(updatedAuthUser)
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedAuthUser))
-      return { success: true }
-    } catch (err: any) {
-      return { success: false, error: err.message || 'Failed to update profile' }
+    const updatedAuthUser: AuthUser = {
+      ...user,
+      fullName: data.fullName !== undefined ? data.fullName.trim() : user.fullName,
+      shopName: data.shopName !== undefined ? data.shopName.trim() : user.shopName,
+      phone: data.phone !== undefined ? data.phone.trim() : user.phone,
+      address: data.address !== undefined ? data.address.trim() : user.address,
     }
+    setUser(updatedAuthUser)
+    upsertCachedSession(updatedAuthUser)
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedAuthUser))
+    return { success: true }
   }
 
   const logout = () => {
     setUser(null)
+    setSessionMode('unauthenticated')
+    setAuthNotice(null)
     api.clearAuthToken()
     localStorage.removeItem(AUTH_STORAGE_KEY)
     localStorage.removeItem('hb-selected-shop-id')
+    localStorage.removeItem('hb-last-sync')
+    void clearSyncedLocalCachesForLogout()
   }
 
   return (
     <AuthContext.Provider
       value={{
         user,
-        isAuthenticated: !!user,
+        sessionMode,
+        authNotice,
+        clearAuthNotice,
+        isAuthenticated: !!user && (sessionMode === 'online_verified' || sessionMode === 'offline_cached'),
         isLoading,
         login,
         register,
@@ -680,6 +637,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         completeOnboarding,
         refreshProfile,
         syncOnboardingFromApply,
+        invalidateSession,
         logout,
       }}
     >

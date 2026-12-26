@@ -19,23 +19,24 @@ import {
   Filter,
 } from 'lucide-react'
 import { useLang } from '@/i18n'
+import { useAuth } from '@/context/AuthContext'
 import { useShopContext } from '@/hooks/useShopContext'
-import { useProducts, useBatches } from '@/db/hooks'
+import { useProducts } from '@/db/hooks'
 import { Card, Button, Badge, Modal, EmptyState } from '@/components/ui'
 import { Stagger, showSaveToast } from '@/components/motion'
-import { INITIAL_PEER_EXCHANGES } from '@/mock/haalkhataFeatures'
 import type { PeerShopExchange } from '@/types'
 
 export default function ShopNetwork() {
   const { t, lang, formatNum, formatCurrency } = useLang()
+  const { user } = useAuth()
   const { currentShop } = useShopContext()
 
-  const shopId = currentShop?.id || 'shop-student-01'
-  const rawProducts = useProducts(shopId)
+  const shopId = currentShop?.id || ''
+  const rawProducts = useProducts(shopId, user?.id)
   const products = rawProducts || []
 
-  // Exchanges state (starts with realistic mock community requests)
-  const [exchanges, setExchanges] = useState<PeerShopExchange[]>(INITIAL_PEER_EXCHANGES)
+  // Real user/session exchanges only (no hardcoded peer shops or fake stock listings)
+  const [exchanges, setExchanges] = useState<PeerShopExchange[]>([])
   const [activeTab, setActiveTab] = useState<'all' | 'overstock' | 'emergency'>('all')
 
   // Modals state
@@ -192,16 +193,19 @@ export default function ShopNetwork() {
             <div className="flex items-center gap-2">
               <Store className="w-5 h-5 text-brand-orange" />
               <h2 className="text-base font-bold text-brand-brown dark:text-brand-cream">
-                {lang === 'bn' ? 'এলাকা: ধানমন্ডি ও মিরপুর রোড রিটেল সার্কেল' : 'Zone: Dhanmondi Retail Cluster'}
+                {currentShop?.zoneName || currentShop?.areaName
+                  ? lang === 'bn'
+                    ? `এলাকা: ${currentShop.areaName || currentShop.zoneName}`
+                    : `Zone: ${currentShop.areaName || currentShop.zoneName}`
+                  : lang === 'bn'
+                  ? 'এলাকাভিত্তিক রিটেল নেটওয়ার্ক'
+                  : 'Local Retail Cluster'}
               </h2>
-              <span className="px-2 py-0.5 rounded-full bg-green-100 text-green-800 text-[11px] font-bold">
-                ● ৪ টি দোকান সক্রিয়
-              </span>
             </div>
             <p className="text-xs text-brand-brown/75 dark:text-brand-cream/75 mt-1">
               {lang === 'bn'
-                ? 'দোকান A (আপনি), দোকান B (ভাই ভাই স্টোর), দোকান C (মায়ের দোয়া) এবং দোকান D (জনতা শপ) সরাসরি কানেক্টেড।'
-                : 'Shops A (You), B (Bhai Bhai), C (Mayer Doa), and D (Jonota) are linked in this zone.'}
+                ? 'আপনার এলাকার অন্যান্য হালখাতা দোকানদারের সাথে অতিরিক্ত স্টক বিনিময় ও জরুরি অনুরোধ পোস্ট করুন।'
+                : 'Post overstock offers or emergency stock requests for nearby Haalkhata shops in your area.'}
             </p>
           </div>
 

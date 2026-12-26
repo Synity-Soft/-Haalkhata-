@@ -44,7 +44,7 @@ export function Header({ onMenuClick }: HeaderProps) {
   const { t, lang, setLang } = useLang()
   const { theme, setTheme, isDark } = useTheme()
   const { currentShop, shops, setCurrentShop, isSyncing, lastSyncAt } = useShopContext()
-  const { user, logout } = useAuth()
+  const { user, sessionMode, logout } = useAuth()
   const isOnline = useOnlineStatus()
 
   const [shopDropdownOpen, setShopDropdownOpen] = useState(false)
@@ -58,10 +58,10 @@ export function Header({ onMenuClick }: HeaderProps) {
   const themeRef = useRef<HTMLDivElement>(null)
   const notifRef = useRef<HTMLDivElement>(null)
 
-  // Fetch batches, products, and credits for active shop to generate real-time notifications
-  const batches = useBatches(currentShop?.id || '') || []
-  const products = useProducts(currentShop?.id || '') || []
-  const credits = useCredits(currentShop?.id || '') || []
+  // Fetch batches, products, and credits strictly scoped to active (user, shop)
+  const batches = useBatches(currentShop?.id || '', user?.id) || []
+  const products = useProducts(currentShop?.id || '', user?.id) || []
+  const credits = useCredits(currentShop?.id || '', user?.id) || []
 
   // Close dropdowns on outside click
   useEffect(() => {

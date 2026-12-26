@@ -27,7 +27,7 @@ import OnboardingStarter  from '@/pages/OnboardingStarter'
 import { api } from '@/lib/api'
 
 function LoginGate() {
-  const { isAuthenticated, isLoading } = useAuth()
+  const { isAuthenticated, isLoading, sessionMode } = useAuth()
 
   if (isLoading) {
     return (
@@ -37,8 +37,12 @@ function LoginGate() {
     )
   }
 
-  // Only redirect to dashboard if the user is authenticated AND possesses a valid backend token
-  if (isAuthenticated && api.getAuthToken()) {
+  // Redirect only for verified online sessions (with JWT) or explicit cached offline sessions
+  if (
+    isAuthenticated &&
+    ((sessionMode === 'online_verified' && api.getAuthToken()) ||
+      sessionMode === 'offline_cached')
+  ) {
     return <Navigate to="/" replace />
   }
 

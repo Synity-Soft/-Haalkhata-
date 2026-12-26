@@ -1,8 +1,8 @@
-// Global shop selection and sync state context for Haat-Bazar
+// Global shop selection and sync state context — strictly isolated to authenticated user's branches
 import { createContext, useContext, useState, useEffect, useMemo, type ReactNode } from 'react'
 import type { Shop } from '@/types'
-import { useShops } from '@/db/hooks'
 import { useAuth } from '@/context/AuthContext'
+import { getLastSyncAtForUser, setLastSyncAtForUser } from '@/lib/sync'
 
 interface ShopContextValue {
   currentShop: Shop | null
@@ -19,80 +19,77 @@ const ShopContext = createContext<ShopContextValue | null>(null)
 
 export function ShopProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
-  const dbShops = useShops() as Shop[] | undefined
 
-  // Compute effective shops based on authentication state
+  // Shops are strictly derived from the authenticated user's authorized branches (zero demo shop fallback)
   const shops: Shop[] = useMemo(() => {
-    if (user?.branches && user.branches.length > 0) {
-      return user.branches.map((b) => {
-        const branchId = (b.outlet_id || b.id || '').trim()
-        const existing = (dbShops || []).find((s) => s.id === branchId)
-        if (existing) {
-          return {
-            ...existing,
-            name: b.outlet_name || b.name || existing.name,
-          }
-        }
-        return {
-          id: branchId,
-          name: b.outlet_name || b.name || branchId,
-          nameEn: b.name || b.outlet_name || branchId,
-          areaType: 'mixed' as const,
-          area: b.area || '',
-          location: b.area || b.district || '',
-          address: [b.area, b.district].filter(Boolean).join(', ') || 'ঢাকা, বাংলাদেশ',
-          ownerName: user.fullName || user.username,
-          phone: user.phone || '',
-          updatedAt: new Date().toISOString(),
-          deleted: false,
-        }
-      })
-    }
-    return dbShops || []
-  }, [user?.branches, dbShops, user?.fullName, user?.username, user?.phone])
+    if (!user?.branches || user.branches.length === 0) return []
+    return user.branches.map((b) => {
+      const branchId = (b.outlet_id || b.id || '').trim()
+      return {
+        id: branchId,
+        name: b.outlet_name || b.name || branchId,
+        nameEn: b.name || b.outlet_name || branchId,
+        areaType: (b.area_type as any) || 'mixed',
+        area: b.area || b.neighbourhood || '',
+        location: [b.area || b.neighbourhood, b.district].filter(Boolean).join(', '),
+        address: [b.area || b.neighbourhood, b.district].filter(Boolean).join(', ') || 'ঢাকা, বাংলাদেশ',
+        ownerName: user.fullName || user.username,
+        phone: user.phone || '',
+        updatedAt: new Date().toISOString(),
+        deleted: false,
+      }
+    })
+  }, [user?.branches, user?.fullName, user?.username, user?.phone])
 
   const [currentShopId, setCurrentShopId] = useState<string>(() => {
     return localStorage.getItem('hb-selected-shop-id') || ''
   })
 
   const [isSyncing, setIsSyncing] = useState(false)
-  const [lastSyncAt, setLastSyncAt] = useState<Date | null>(() => {
-    const saved = localStorage.getItem('hb-last-sync')
-    return saved ? new Date(saved) : null
-  })
+  const [lastSyncAt, setLastSyncAtState] = useState<Date | null>(() =>
+    getLastSyncAtForUser(user?.id)
+  )
 
-  // Reconcile selected shop ID whenever shops or user branches change
   useEffect(() => {
-    if (user?.branches && user.branches.length > 0) {
-      const authorizedIds = user.branches.map((b) => b.outlet_id || b.id)
-      if (!authorizedIds.includes(currentShopId)) {
-        const primary = user.branches.find((b) => b.is_primary) || user.branches[0]
-        const targetId = primary ? (primary.outlet_id || primary.id) : authorizedIds[0]
-        if (targetId && targetId !== currentShopId) {
-          setCurrentShopId(targetId)
-          localStorage.setItem('hb-selected-shop-id', targetId)
-        }
-      }
-    } else if (shops.length > 0 && !shops.some((s) => s.id === currentShopId)) {
-      const defaultId = shops[0].id
-      setCurrentShopId(defaultId)
-      localStorage.setItem('hb-selected-shop-id', defaultId)
-    }
-  }, [user?.branches, shops, currentShopId])
+    setLastSyncAtState(getLastSyncAtForUser(user?.id))
+  }, [user?.id])
 
-  // Current shop reference
+  const setLastSyncAt = (date: Date | null) => {
+    setLastSyncAtState(date)
+    if (date && user?.id) {
+      setLastSyncAtForUser(user.id, date)
+    }
+  }
+
+  // Reconcile selected shop ID strictly against user's authorized branches
+  useEffect(() => {
+    if (!user?.branches || user.branches.length === 0) {
+      if (currentShopId) {
+        setCurrentShopId('')
+      }
+      return
+    }
+    const authorizedIds = user.branches.map((b) => (b.outlet_id || b.id).trim())
+    if (!authorizedIds.includes(currentShopId)) {
+      const primary = user.branches.find((b) => b.is_primary) || user.branches[0]
+      const targetId = primary ? (primary.outlet_id || primary.id).trim() : authorizedIds[0]
+      if (targetId && targetId !== currentShopId) {
+        setCurrentShopId(targetId)
+        localStorage.setItem('hb-selected-shop-id', targetId)
+      }
+    }
+  }, [user?.branches, currentShopId])
+
   const currentShop = shops.find((s) => s.id === currentShopId) || shops[0] || null
 
   const selectShopId = (shopId: string) => {
     if (!shopId) return
+    if (!user?.branches || user.branches.length === 0) return
 
-    // If user is authenticated with branches, strictly enforce authorization
-    if (user?.branches && user.branches.length > 0) {
-      const authorizedIds = user.branches.map((b) => b.outlet_id || b.id)
-      if (!authorizedIds.includes(shopId)) {
-        console.warn(`[ShopProvider] Access denied: Outlet '${shopId}' is not in user's authorized branches:`, authorizedIds)
-        return
-      }
+    const authorizedIds = user.branches.map((b) => (b.outlet_id || b.id).trim())
+    if (!authorizedIds.includes(shopId)) {
+      console.warn(`[ShopProvider] Access denied: Outlet '${shopId}' is not in user's authorized branches:`, authorizedIds)
+      return
     }
 
     setCurrentShopId(shopId)
